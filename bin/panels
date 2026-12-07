@@ -20,6 +20,8 @@ set -e
 #   --offset SECONDS  Temporal offset between panels, in seconds (0 or more).
 #                       Default: duration / panels (the round-robin canon
 #                       effect). 0 puts all panels in sync.
+#   --focus-x FRAC    Horizontal focus point for the crop, 0.0-1.0 (default 0.5, centered)
+#   --focus-y FRAC    Vertical focus point for the crop, 0.0-1.0 (default 0.5, centered)
 #
 # Panel layout (OFFSET = duration/panels by default, or --offset value):
 #   1-panel: A          — original, cropped to 16:9
@@ -28,7 +30,7 @@ set -e
 # ---------------------------------------------------------------------------
 
 usage() {
-  echo "Usage: $(basename "$0") [--panels 1|2|3] [--audio all|none|N] [--offset SECONDS] <input1.mp4> [input2.mp4 ...]" >&2
+  echo "Usage: $(basename "$0") [--panels 1|2|3] [--audio all|none|N] [--offset SECONDS] [--focus-x FRAC] [--focus-y FRAC] <input1.mp4> [input2.mp4 ...]" >&2
 }
 
 PANELS=3
@@ -40,6 +42,8 @@ case "$(basename "$0")" in
 esac
 AUDIO_MODE=all
 OFFSET_ARG=""
+FOCUS_X=0.5
+FOCUS_Y=0.5
 INPUTS=()
 
 # Parse arguments
@@ -69,6 +73,10 @@ while [[ $# -gt 0 ]]; do
       OFFSET_ARG="${1#*=}"
       shift
       ;;
+    --focus-x)   FOCUS_X="$2"; shift 2 ;;
+    --focus-x=*) FOCUS_X="${1#*=}"; shift ;;
+    --focus-y)   FOCUS_Y="$2"; shift 2 ;;
+    --focus-y=*) FOCUS_Y="${1#*=}"; shift ;;
     -h|--help)
       usage
       exit 0
@@ -111,6 +119,19 @@ if [[ -n "$OFFSET_ARG" ]]; then
     echo "Note: --offset has no effect with --panels 1 (single panel, nothing to offset)." >&2
   fi
 fi
+
+for name in FOCUS_X FOCUS_Y; do
+  val="${!name}"
+  if ! python3 -c "
+v = float('$val')
+import sys
+sys.exit(0 if 0.0 <= v <= 1.0 else 1)
+" 2>/dev/null; then
+    flag="--focus-${name#FOCUS_}"; flag="${flag,,}"
+    echo "Error: $flag must be a number between 0.0 and 1.0 (got '$val')" >&2
+    exit 1
+  fi
+done
 
 # ---------------------------------------------------------------------------
 # Output filename construction
@@ -375,7 +396,16 @@ fi
 TARGET_W=$(( TARGET_W & ~1 ))
 TARGET_H=$(( TARGET_H & ~1 ))
 
-echo "Cropping to ${TARGET_W}x${TARGET_H} for ${PANELS}-panel output"
+read -r CROP_POS_X CROP_POS_Y <<< "$(python3 -c "
+w, h = $WIDTH, $HEIGHT
+tw, th = $TARGET_W, $TARGET_H
+def off(total, crop, frac):
+    slack = total - crop
+    return max(0, min(slack, round(slack * frac)))
+print(off(w, tw, $FOCUS_X), off(h, th, $FOCUS_Y))
+")"
+
+echo "Cropping to ${TARGET_W}x${TARGET_H}+${CROP_POS_X}+${CROP_POS_Y} for ${PANELS}-panel output"
 
 HAS_AUDIO=$(probe_has_audio "$SOURCE")
 
@@ -393,7 +423,7 @@ fi
 # ---------------------------------------------------------------------------
 CROPPED="$TMPDIR/cropped.mp4"
 ffmpeg -y -i "$SOURCE" \
-  -vf "crop=${TARGET_W}:${TARGET_H}" \
+  -vf "crop=${TARGET_W}:${TARGET_H}:${CROP_POS_X}:${CROP_POS_Y}" \
   -c:v libx264 -crf 18 -preset fast \
   -c:a copy \
   "$CROPPED"

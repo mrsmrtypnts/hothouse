@@ -38,8 +38,8 @@ set -e
 #   duopanel [options] <input.mp4>
 #
 # Options:
-#   --crop-x FRAC     Horizontal position of the crop, 0.0-1.0 (default 0.5)
-#   --crop-y FRAC     Vertical position of the crop, 0.0-1.0 (default 0.5)
+#   --focus-x FRAC    Horizontal focus point, 0.0-1.0 (default 0.5, centered)
+#   --focus-y FRAC    Vertical focus point, 0.0-1.0 (default 0.5, centered)
 #   -o, --output PATH Output file path (default: "<input> duopanel.<ext>")
 #   -h, --help
 # ---------------------------------------------------------------------------
@@ -48,22 +48,22 @@ usage() {
   echo "Usage: $0 [options] <input.mp4>" >&2
   echo "" >&2
   echo "Options:" >&2
-  echo "  --crop-x FRAC     Horizontal position of the crop, 0.0-1.0 (default 0.5)" >&2
-  echo "  --crop-y FRAC     Vertical position of the crop, 0.0-1.0 (default 0.5)" >&2
+  echo "  --focus-x FRAC    Horizontal focus point, 0.0-1.0 (default 0.5, centered)" >&2
+  echo "  --focus-y FRAC    Vertical focus point, 0.0-1.0 (default 0.5, centered)" >&2
   echo "  -o, --output PATH Output file path (default: \"<input> duopanel.<ext>\")" >&2
 }
 
-CROP_X=0.5
-CROP_Y=0.5
+FOCUS_X=0.5
+FOCUS_Y=0.5
 OUTPUT_OVERRIDE=""
 POSITIONALS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --crop-x)  CROP_X="$2";  shift 2 ;;
-    --crop-x=*)  CROP_X="${1#*=}";  shift ;;
-    --crop-y)  CROP_Y="$2";  shift 2 ;;
-    --crop-y=*)  CROP_Y="${1#*=}";  shift ;;
+    --focus-x)   FOCUS_X="$2"; shift 2 ;;
+    --focus-x=*) FOCUS_X="${1#*=}"; shift ;;
+    --focus-y)   FOCUS_Y="$2"; shift 2 ;;
+    --focus-y=*) FOCUS_Y="${1#*=}"; shift ;;
     -o|--output) OUTPUT_OVERRIDE="$2"; shift 2 ;;
     --output=*)  OUTPUT_OVERRIDE="${1#*=}"; shift ;;
     -h|--help)
@@ -93,14 +93,15 @@ if [[ ! -f "$INPUT" ]]; then
   exit 1
 fi
 
-for name in CROP_X CROP_Y; do
+for name in FOCUS_X FOCUS_Y; do
   val="${!name}"
   if ! python3 -c "
 v = float('$val')
 import sys
 sys.exit(0 if 0.0 <= v <= 1.0 else 1)
 " 2>/dev/null; then
-    echo "Error: --${name,,} must be a number between 0.0 and 1.0 (got '$val')" >&2
+    flag="--focus-${name#FOCUS_}"; flag="${flag,,}"
+    echo "Error: $flag must be a number between 0.0 and 1.0 (got '$val')" >&2
     exit 1
   fi
 done
@@ -199,7 +200,7 @@ w, h, crop_w, crop_h = $WIDTH, $HEIGHT, $CROP_W, $CROP_H
 def off(total, crop, frac):
     slack = total - crop
     return max(0, min(slack, round(slack * frac)))
-print(off(w, crop_w, $CROP_X), off(h, crop_h, $CROP_Y))
+print(off(w, crop_w, $FOCUS_X), off(h, crop_h, $FOCUS_Y))
 ")"
 
 echo "Input: ${WIDTH}x${HEIGHT} | crop: ${CROP_W}x${CROP_H}+${CROP_POS_X}+${CROP_POS_Y} scaled to ${LEFT_W}x${HEIGHT} | right: ${WIDTH}x${HEIGHT} (verbatim) | output: ${OUT_W}x${HEIGHT}"
