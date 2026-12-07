@@ -182,12 +182,10 @@ fi
 BASENAME="${INPUT%.*}"
 EXT="${INPUT##*.}"
 
-TIME_SUFFIX=""
 NAME_WITHOUT_TIME="$BASENAME"
 if [[ "$BASENAME" =~ ^(.*[[:space:]])([0-9]+"'"[0-9]+"\"")$ ]]; then
   NAME_WITHOUT_TIME="${BASH_REMATCH[1]}"
   NAME_WITHOUT_TIME="${NAME_WITHOUT_TIME%" "}"
-  TIME_SUFFIX=" ${BASH_REMATCH[2]}"
 fi
 
 if [[ $EXTRACT_ALL -eq 1 ]]; then
@@ -248,7 +246,12 @@ while IFS=$'\t' read -r IDX START END LEN; do
       OUTPUT="$OUTPUT_OVERRIDE"
     fi
   else
-    OUTPUT="${NAME_WITHOUT_TIME} scene ${IDX}${TIME_SUFFIX}.${EXT}"
+    SCENE_SUFFIX=$(awk -v t="$LEN" 'BEGIN{
+      m = int(t/60); s = t - m*60;
+      if (s == int(s)) printf " %d\x27%02d\"", m, s;
+      else { str = sprintf("%05.2f", s); sub(/0+$/, "", str); printf " %d\x27%s\"", m, str }
+    }')
+    OUTPUT="${NAME_WITHOUT_TIME} scene ${IDX}${SCENE_SUFFIX}.${EXT}"
   fi
   extract_scene "$IDX" "$START" "$END" "$LEN" "$OUTPUT"
   echo "Done: $OUTPUT"
