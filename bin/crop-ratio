@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+#
+# Crop a video to a target aspect ratio.
+#
+# If the input is wider than the target, width is trimmed; if narrower, height
+# is trimmed. The crop position can be steered with --focus-x/--focus-y (0 =
+# left/top, 0.5 = center, 1 = right/bottom).
+
+set -e
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: crop-ratio [options] <W:H> <input.mp4>
+
+  W:H    Target aspect ratio, e.g. 16:9, 9:16, 1:1, 4:3
+
+Options:
+  --focus-x FRAC    Horizontal focus point, 0.0-1.0 (default 0.5, centered)
+  --focus-y FRAC    Vertical focus point, 0.0-1.0 (default 0.5, centered)
+  -o, --output PATH Output file path
+  -h, --help
+EOF
+}
+
+FOCUS_X=0.5
+FOCUS_Y=0.5
+OUTPUT_OVERRIDE=""
+POSITIONALS=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --focus-x)   FOCUS_X="$2"; shift 2 ;;
+    --focus-x=*) FOCUS_X="${1#*=}"; shift ;;
+    --focus-y)   FOCUS_Y="$2"; shift 2 ;;
+    --focus-y=*) FOCUS_Y="${1#*=}"; shift ;;
+    -o|--output) OUTPUT_OVERRIDE="$2"; shift 2 ;;
+    --output=*)  OUTPUT_OVERRIDE="${1#*=}"; shift ;;
+    -h|--help)   usage; exit 0 ;;
+    -*)
+      echo "Unknown option: $1" >&2
+      usage
+      exit 1
+      ;;
+    *)
+      POSITIONALS+=("$1")
+      shift
+      ;;
+  esac
+done
+
+if [[ ${#POSITIONALS[@]} -ne 2 ]]; then
+  usage
+  exit 1
+fi
+
+RATIO_RAW="${POSITIONALS[0]}"
+INPUT="${POSITIONALS[1]}"
+
+if [[ ! -f "$INPUT" ]]; then
+  echo "Error: file not found: $INPUT" >&2
+  exit 1
+fi
+
+if ! [[ "$RATIO_RAW" =~ ^([0-9]+):([0-9]+)$ ]]; then
+  echo "Error: ratio must be W:H (e.g. 16:9), got '$RATIO_RAW'" >&2
+  exit 1
+fi
+RW="${BASH_REMATCH[1]}"
+RH="${BASH_REMATCH[2]}"
+if [[ "$RW" -eq 0 || "$RH" -eq 0 ]]; then
+  echo "Error: ratio components must be positive (got '$RATIO_RAW')" >&2
+  exit 1
+fi
+
+for name in FOCUS_X FOCUS_Y; do
+  val="${!name}"
+  if ! python3 -c "
+v = float('$val')
+import sys
+sys.exit(0 if 0.0 <= v <= 1.0 else 1)
+" 2>/dev/null; then
+    flag="--focus-${name#FOCUS_}"; flag="${flag,,}"
+    echo "Error: $flag must be a number between 0.0 and 1.0 (got '$val')" >&2
+    exit 1
+  fi
+done
+
+# ---------------------------------------------------------------------------
+# Probe: use display-corrected size so rotated iPhone clips are handled right
+# ---------------------------------------------------------------------------
+probe_has_audio() { ffprobe -v quiet -select_streams a:0 -show_entries stream=codec_type -of default=nw=1:nk=1 "$1"; }
+
+probe_display_size() {
+  local png w h
+  png="$(mktemp -d)/frame.png"
+  if ffmpeg -v error -y -i "$1" -an -frames:v 1 "$png" 2>/dev/null; then
+    w=$(ffprobe -v quiet -show_entries stream=width  -of default=nw=1:nk=1 "$png")
+    h=$(ffprobe -v quiet -show_entries stream=height -of default=nw=1:nk=1 "$png")
+  fi
+  rm -rf "$(dirname "$png")"
+  echo "${w}x${h}"
+}
+
+DISPLAY_SIZE=$(probe_display_size "$INPUT")
+WIDTH="${DISPLAY_SIZE%x*}"
+HEIGHT="${DISPLAY_SIZE#*x}"
+if ! [[ "$WIDTH" =~ ^[0-9]+$ && "$HEIGHT" =~ ^[0-9]+$ ]]; then
+  echo "Error: could not determine dimensions of input" >&2
+  exit 1
+fi
+HAS_AUDIO=$(probe_has_audio "$INPUT")
+
+# ---------------------------------------------------------------------------
+# Geometry: largest crop of target AR that fits inside the input
+# ---------------------------------------------------------------------------
+read -r CROP_W CROP_H <<< "$(python3 -c "
+w, h, rw, rh = $WIDTH, $HEIGHT, $RW, $RH
+
+if rw / rh > w / h:
+    # target is wider than input: trim height
+    crop_w = w
+    crop_h = round((w * rh / rw) / 2) * 2
+    crop_h = max(2, min(crop_h, h))
+else:
+    # target is narrower (or equal): trim width
+    crop_h = h
+    crop_w = round((h * rw / rh) / 2) * 2
+    crop_w = max(2, min(crop_w, w))
+
+print(crop_w, crop_h)
+")"
+
+read -r CROP_X CROP_Y <<< "$(python3 -c "
+def off(total, crop, frac):
+    slack = total - crop
+    return max(0, min(slack, round(slack * frac)))
+print(off($WIDTH, $CROP_W, $FOCUS_X), off($HEIGHT, $CROP_H, $FOCUS_Y))
+")"
+
+# ---------------------------------------------------------------------------
+# Output filename: preserve (or add) a time suffix from the input name
+# ---------------------------------------------------------------------------
+if [[ -n "$OUTPUT_OVERRIDE" ]]; then
+  OUTPUT="$OUTPUT_OVERRIDE"
+else
+  BASENAME="${INPUT%.*}"
+  EXT="${INPUT##*.}"
+
+  TIME_SUFFIX=""
+  NAME_WITHOUT_TIME="$BASENAME"
+  if [[ "$BASENAME" =~ ^(.*[[:space:]])([0-9]+"'"[0-9]+"\"")$ ]]; then
+    NAME_WITHOUT_TIME="${BASH_REMATCH[1]}"
+    NAME_WITHOUT_TIME="${NAME_WITHOUT_TIME%" "}"
+    TIME_SUFFIX=" ${BASH_REMATCH[2]}"
+  fi
+
+  # Normalize ratio for the filename suffix (reduce by GCD)
+  RATIO_LABEL=$(python3 -c "
+import math
+g = math.gcd($RW, $RH)
+print(f'{$RW//g}x{$RH//g}')
+")
+
+  OUTPUT="${NAME_WITHOUT_TIME} ${RATIO_LABEL}${TIME_SUFFIX}.${EXT}"
+fi
+
+echo "Input: ${WIDTH}x${HEIGHT} → crop: ${CROP_W}x${CROP_H}+${CROP_X}+${CROP_Y}"
+echo "Output: $OUTPUT"
+
+if [[ -n "$HAS_AUDIO" ]]; then
+  ffmpeg -y -i "$INPUT" \
+    -vf "crop=${CROP_W}:${CROP_H}:${CROP_X}:${CROP_Y}" \
+    -c:v libx264 -crf 18 -preset fast \
+    -c:a copy \
+    "$OUTPUT"
+else
+  ffmpeg -y -i "$INPUT" \
+    -vf "crop=${CROP_W}:${CROP_H}:${CROP_X}:${CROP_Y}" \
+    -c:v libx264 -crf 18 -preset fast \
+    "$OUTPUT"
+fi
+
+echo "Done: $OUTPUT"
