@@ -13,6 +13,7 @@ set -euo pipefail
 usage() {
   cat >&2 <<'EOF'
 Usage: retime [-o output.mp4] <target> <input>...
+       retime --duration <input>...
 
   target   Duration of the output: seconds (12, 12.5), m:ss (1:30, 1:30.5),
            or the filename style 1'30" (quote it for the shell).
@@ -20,24 +21,53 @@ Usage: retime [-o output.mp4] <target> <input>...
            (scaled/padded to the first input's size and frame rate), then
            stretched as a whole.
 
-  -o, --output  Output path. Default: "<first input name> <target>.mp4",
-                replacing any existing m'ss" suffix on the name.
+  -o, --output   Output path. Default: "<first input name> <target>.mp4",
+                 replacing any existing m'ss" suffix on the name.
+  --duration     Print the current duration of the input(s) and exit.
 EOF
 }
 
 OUTPUT=""
+DURATION_ONLY=0
 POSITIONAL=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -o|--output) OUTPUT="$2"; shift 2 ;;
     --output=*) OUTPUT="${1#*=}"; shift ;;
+    --duration) DURATION_ONLY=1; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; POSITIONAL+=("$@"); break ;;
     -*) echo "Unknown option: $1" >&2; usage; exit 1 ;;
     *) POSITIONAL+=("$1"); shift ;;
   esac
 done
+
+if [[ $DURATION_ONLY -eq 1 ]]; then
+  if [[ ${#POSITIONAL[@]} -eq 0 ]]; then usage; exit 1; fi
+  fmt_dur() {
+    awk -v t="$1" 'BEGIN{
+      m = int(t/60); s = t - m*60;
+      if (s == int(s)) printf "%d\x27%02d\"", m, s;
+      else { str = sprintf("%06.3f", s); sub(/0+$/, "", str); sub(/\.$/, ".0", str); printf "%d\x27%s\"", m, str }
+    }'
+  }
+  TOTAL=0
+  for f in "${POSITIONAL[@]}"; do
+    if [[ ! -f "$f" ]]; then echo "Error: file not found: $f" >&2; exit 1; fi
+    d=$(ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "$f")
+    TOTAL=$(awk -v a="$TOTAL" -v b="$d" 'BEGIN{printf "%.6f", a+b}')
+    if [[ ${#POSITIONAL[@]} -gt 1 ]]; then
+      printf '%s: %s (%.3fs)\n' "$f" "$(fmt_dur "$d")" "$d"
+    fi
+  done
+  if [[ ${#POSITIONAL[@]} -gt 1 ]]; then
+    printf 'Total: %s (%.3fs)\n' "$(fmt_dur "$TOTAL")" "$TOTAL"
+  else
+    printf '%s (%.3fs)\n' "$(fmt_dur "$TOTAL")" "$TOTAL"
+  fi
+  exit 0
+fi
 
 if [[ ${#POSITIONAL[@]} -lt 2 ]]; then
   usage
