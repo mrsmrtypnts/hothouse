@@ -15,6 +15,7 @@ Each writes a new video next to the input; the input is never modified.
 | `crop-black-margin` | Detects and crops black bars (letterbox/pillarbox). |
 | `duopanel` | Turns a portrait (or narrower-than-16:9) clip into a 16:9 composite: the original on the right, a scaled crop of it filling the left. |
 | `faro` | Slices the timeline into N segments and riffles them like a faro shuffle. Accepts multiple inputs (concatenated) or stdin. |
+| `scene-split` | Detects shot boundaries and extracts one scene by index (`--index N`) or by nearest start time (`--time T`). `--list` to inspect cuts first. `--threshold` tunes sensitivity. |
 | `panels` | 1-, 2- or 3-panel side-by-side canon, each panel offset in time. `1panel`, `2panel` and `3panel` are symlinks that set the panel count. |
 | `retime` | Stretches or squeezes to an exact duration, preserving audio pitch. Accepts multiple inputs (concatenated, then retimed). |
 

@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+
+set -e
+
+# ---------------------------------------------------------------------------
+# scene-split — detect shot boundaries and extract one scene
+#
+# Runs ffmpeg's scene-change detector on the input, then extracts the one
+# scene identified by ordinal index or by the start nearest to a given time.
+#
+# Usage:
+#   scene-split [options] <input.mp4>
+#
+# Options:
+#   --index N         Extract scene N (1-based)
+#   --time T          Extract scene whose start is nearest to T (seconds or
+#                       M:SS or H:MM:SS)
+#   --threshold N     Scene detection sensitivity, 0–100 (default: 10;
+#                       lower = more sensitive / more scenes detected)
+#   --list            Print detected scene list and exit without extracting
+#   -o, --output PATH Output file path (default: "<input> scene N.<ext>")
+#   -h, --help
+# ---------------------------------------------------------------------------
+
+usage() {
+  echo "Usage: $0 [options] <input.mp4>" >&2
+  echo "" >&2
+  echo "Options:" >&2
+  echo "  --index N         Extract scene N (1-based)" >&2
+  echo "  --time T          Extract scene whose start is nearest to T" >&2
+  echo "  --threshold N     Scene detection sensitivity, 0-100 (default: 10)" >&2
+  echo "  --list            Print detected scenes and exit" >&2
+  echo "  -o, --output PATH Output file path" >&2
+}
+
+SCENE_INDEX=""
+SCENE_TIME=""
+THRESHOLD=10
+LIST_ONLY=0
+OUTPUT_OVERRIDE=""
+POSITIONALS=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --index)       SCENE_INDEX="$2"; shift 2 ;;
+    --index=*)     SCENE_INDEX="${1#*=}"; shift ;;
+    --time)        SCENE_TIME="$2"; shift 2 ;;
+    --time=*)      SCENE_TIME="${1#*=}"; shift ;;
+    --threshold)   THRESHOLD="$2"; shift 2 ;;
+    --threshold=*) THRESHOLD="${1#*=}"; shift ;;
+    --list)        LIST_ONLY=1; shift ;;
+    -o|--output)   OUTPUT_OVERRIDE="$2"; shift 2 ;;
+    --output=*)    OUTPUT_OVERRIDE="${1#*=}"; shift ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -*)
+      echo "Unknown option: $1" >&2
+      usage
+      exit 1
+      ;;
+    *)
+      POSITIONALS+=("$1")
+      shift
+      ;;
+  esac
+done
+
+if [[ ${#POSITIONALS[@]} -ne 1 ]]; then
+  usage
+  exit 1
+fi
+
+INPUT="${POSITIONALS[0]}"
+if [[ ! -f "$INPUT" ]]; then
+  echo "Error: file not found: $INPUT" >&2
+  exit 1
+fi
+
+if [[ $LIST_ONLY -eq 0 && -z "$SCENE_INDEX" && -z "$SCENE_TIME" ]]; then
+  echo "Error: specify --index N, --time T, or --list" >&2
+  usage
+  exit 1
+fi
+
+if [[ -n "$SCENE_INDEX" && -n "$SCENE_TIME" ]]; then
+  echo "Error: --index and --time are mutually exclusive" >&2
+  exit 1
+fi
+
+if ! python3 -c "
+v = float('$THRESHOLD')
+import sys; sys.exit(0 if 0 <= v <= 100 else 1)
+" 2>/dev/null; then
+  echo "Error: --threshold must be 0–100 (got '$THRESHOLD')" >&2
+  exit 1
+fi
+
+if [[ -n "$SCENE_INDEX" ]] && ! [[ "$SCENE_INDEX" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Error: --index must be a positive integer (got '$SCENE_INDEX')" >&2
+  exit 1
+fi
+
+if [[ -n "$SCENE_TIME" ]]; then
+  if ! python3 -c "
+import sys, re
+t = '$SCENE_TIME'
+sys.exit(0 if re.match(r'^(\d+:)?\d+:\d+(\.\d+)?$', t) or re.match(r'^\d+(\.\d+)?$', t) else 1)
+" 2>/dev/null; then
+    echo "Error: --time must be seconds (45.3) or a timestamp (1:23 or 0:01:23.4)" >&2
+    exit 1
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# Probe
+# ---------------------------------------------------------------------------
+DURATION=$(ffprobe -v quiet -show_entries format=duration -of default=nw=1:nk=1 "$INPUT")
+HAS_AUDIO=$(ffprobe -v quiet -select_streams a:0 -show_entries stream=codec_type -of default=nw=1:nk=1 "$INPUT")
+
+# ---------------------------------------------------------------------------
+# Detect scene boundaries
+# Outputs one timestamp per line for each detected cut.
+# -an: skip audio (not needed for scene detection, faster)
+# ---------------------------------------------------------------------------
+echo "Detecting scene boundaries (threshold=$THRESHOLD)..."
+
+BOUNDARIES=$(ffmpeg -i "$INPUT" -an -vf "scdet=t=${THRESHOLD}" -f null - 2>&1 \
+  | grep -o 'lavfi\.scd\.time: [0-9.]*' \
+  | awk '{print $2}')
+
+# ---------------------------------------------------------------------------
+# Build scene list: idx<TAB>start<TAB>end<TAB>duration, one scene per line
+# ---------------------------------------------------------------------------
+SCENE_DATA=$(python3 - <<PYEOF
+dur = $DURATION
+boundaries = [float(x) for x in """$BOUNDARIES""".split() if x.strip()]
+starts = [0.0] + boundaries
+for i, s in enumerate(starts):
+    e = starts[i+1] if i+1 < len(starts) else dur
+    print(f"{i+1}\t{s:.6f}\t{e:.6f}\t{e-s:.6f}")
+PYEOF
+)
+
+NUM_SCENES=$(echo "$SCENE_DATA" | grep -c '' || true)
+
+# ---------------------------------------------------------------------------
+# --list: print and exit
+# ---------------------------------------------------------------------------
+if [[ $LIST_ONLY -eq 1 ]]; then
+  echo "$SCENE_DATA" | python3 -c "
+import sys
+
+def fmt(t):
+    mm = int(t // 60); ss = t - mm * 60
+    hh = mm // 60; mm = mm % 60
+    return f'{hh}:{mm:02d}:{ss:06.3f}' if hh else f'{mm}:{ss:06.3f}'
+
+rows = [line.strip().split('\t') for line in sys.stdin if line.strip()]
+print(f'Detected {len(rows)} scene(s):')
+print()
+for idx, s, e, l in rows:
+    s, e, l = float(s), float(e), float(l)
+    print(f'  Scene {int(idx):3d}  {fmt(s)} – {fmt(e)}  ({l:.3f}s)')
+"
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Find target scene
+# ---------------------------------------------------------------------------
+if [[ -n "$SCENE_INDEX" ]]; then
+  if [[ "$SCENE_INDEX" -gt "$NUM_SCENES" ]]; then
+    echo "Error: --index $SCENE_INDEX out of range ($NUM_SCENES scene(s) detected)" >&2
+    exit 1
+  fi
+  read -r IDX START END LEN <<< "$(echo "$SCENE_DATA" | awk -v n="$SCENE_INDEX" -F'\t' 'NR==n {print $1, $2, $3, $4}')"
+else
+  QUERY_SECS=$(python3 -c "
+parts = '$SCENE_TIME'.split(':')
+if len(parts) == 1:   print(float(parts[0]))
+elif len(parts) == 2: print(int(parts[0]) * 60 + float(parts[1]))
+else:                 print(int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2]))
+")
+  read -r IDX START END LEN <<< "$(echo "$SCENE_DATA" | python3 -c "
+import sys
+query = $QUERY_SECS
+best = None; best_dist = float('inf')
+for line in sys.stdin:
+    p = line.strip().split('\t')
+    if len(p) < 4: continue
+    idx, s, e, l = int(p[0]), float(p[1]), float(p[2]), float(p[3])
+    d = abs(s - query)
+    if d < best_dist: best_dist = d; best = (idx, s, e, l)
+if best: print(*best)
+")"
+fi
+
+echo "Extracting scene $IDX: ${START}s – ${END}s (${LEN}s)"
+
+# ---------------------------------------------------------------------------
+# Output filename
+# ---------------------------------------------------------------------------
+if [[ -n "$OUTPUT_OVERRIDE" ]]; then
+  OUTPUT="$OUTPUT_OVERRIDE"
+else
+  BASENAME="${INPUT%.*}"
+  EXT="${INPUT##*.}"
+
+  TIME_SUFFIX=""
+  NAME_WITHOUT_TIME="$BASENAME"
+  if [[ "$BASENAME" =~ ^(.*[[:space:]])([0-9]+"'"[0-9]+"\"")$ ]]; then
+    NAME_WITHOUT_TIME="${BASH_REMATCH[1]}"
+    NAME_WITHOUT_TIME="${NAME_WITHOUT_TIME%" "}"
+    TIME_SUFFIX=" ${BASH_REMATCH[2]}"
+  fi
+
+  OUTPUT="${NAME_WITHOUT_TIME} scene ${IDX}${TIME_SUFFIX}.${EXT}"
+fi
+
+echo "Output will be: $OUTPUT"
+
+# ---------------------------------------------------------------------------
+# Extract
+# -ss before -i: fast keyframe seek; re-encoding gives frame-accurate start
+# ---------------------------------------------------------------------------
+if [[ -n "$HAS_AUDIO" ]]; then
+  ffmpeg -y -ss "$START" -i "$INPUT" -t "$LEN" \
+    -c:v libx264 -crf 18 -preset fast \
+    -c:a aac \
+    "$OUTPUT"
+else
+  ffmpeg -y -ss "$START" -i "$INPUT" -t "$LEN" \
+    -c:v libx264 -crf 18 -preset fast \
+    "$OUTPUT"
+fi
+
+echo "Done: $OUTPUT"
