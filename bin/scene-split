@@ -3,10 +3,10 @@
 set -e
 
 # ---------------------------------------------------------------------------
-# scene-split — detect shot boundaries and extract one scene
+# scene-split — detect shot boundaries and extract scenes
 #
-# Runs ffmpeg's scene-change detector on the input, then extracts the one
-# scene identified by ordinal index or by the start nearest to a given time.
+# Runs ffmpeg's scene-change detector on the input, then extracts the scene(s)
+# identified by ordinal index, nearest start time, or all at once.
 #
 # Usage:
 #   scene-split [options] <input.mp4>
@@ -15,10 +15,12 @@ set -e
 #   --index N         Extract scene N (1-based)
 #   --time T          Extract scene whose start is nearest to T (seconds or
 #                       M:SS or H:MM:SS)
+#   --all             Extract every detected scene
 #   --threshold N     Scene detection sensitivity, 0–100 (default: 10;
 #                       lower = more sensitive / more scenes detected)
 #   --list            Print detected scene list and exit without extracting
-#   -o, --output PATH Output file path (default: "<input> scene N.<ext>")
+#   -o, --output PATH Output file path; for --all, treated as a printf pattern
+#                       with %d for the scene index (default: "<input> scene N.<ext>")
 #   -h, --help
 # ---------------------------------------------------------------------------
 
@@ -28,13 +30,15 @@ usage() {
   echo "Options:" >&2
   echo "  --index N         Extract scene N (1-based)" >&2
   echo "  --time T          Extract scene whose start is nearest to T" >&2
+  echo "  --all             Extract every detected scene" >&2
   echo "  --threshold N     Scene detection sensitivity, 0-100 (default: 10)" >&2
   echo "  --list            Print detected scenes and exit" >&2
-  echo "  -o, --output PATH Output file path" >&2
+  echo "  -o, --output PATH Output file path (--all: printf pattern with %d)" >&2
 }
 
 SCENE_INDEX=""
 SCENE_TIME=""
+EXTRACT_ALL=0
 THRESHOLD=10
 LIST_ONLY=0
 OUTPUT_OVERRIDE=""
@@ -48,6 +52,7 @@ while [[ $# -gt 0 ]]; do
     --time=*)      SCENE_TIME="${1#*=}"; shift ;;
     --threshold)   THRESHOLD="$2"; shift 2 ;;
     --threshold=*) THRESHOLD="${1#*=}"; shift ;;
+    --all)         EXTRACT_ALL=1; shift ;;
     --list)        LIST_ONLY=1; shift ;;
     -o|--output)   OUTPUT_OVERRIDE="$2"; shift 2 ;;
     --output=*)    OUTPUT_OVERRIDE="${1#*=}"; shift ;;
@@ -78,14 +83,18 @@ if [[ ! -f "$INPUT" ]]; then
   exit 1
 fi
 
-if [[ $LIST_ONLY -eq 0 && -z "$SCENE_INDEX" && -z "$SCENE_TIME" ]]; then
-  echo "Error: specify --index N, --time T, or --list" >&2
+if [[ $LIST_ONLY -eq 0 && -z "$SCENE_INDEX" && -z "$SCENE_TIME" && $EXTRACT_ALL -eq 0 ]]; then
+  echo "Error: specify --index N, --time T, --all, or --list" >&2
   usage
   exit 1
 fi
 
-if [[ -n "$SCENE_INDEX" && -n "$SCENE_TIME" ]]; then
-  echo "Error: --index and --time are mutually exclusive" >&2
+MODE_COUNT=0
+[[ -n "$SCENE_INDEX" ]] && (( MODE_COUNT++ )) || true
+[[ -n "$SCENE_TIME"  ]] && (( MODE_COUNT++ )) || true
+[[ $EXTRACT_ALL -eq 1 ]] && (( MODE_COUNT++ )) || true
+if [[ $MODE_COUNT -gt 1 ]]; then
+  echo "Error: --index, --time, and --all are mutually exclusive" >&2
   exit 1
 fi
 
@@ -168,14 +177,27 @@ for idx, s, e, l in rows:
 fi
 
 # ---------------------------------------------------------------------------
-# Find target scene
+# Build the list of scenes to extract
 # ---------------------------------------------------------------------------
-if [[ -n "$SCENE_INDEX" ]]; then
+BASENAME="${INPUT%.*}"
+EXT="${INPUT##*.}"
+
+TIME_SUFFIX=""
+NAME_WITHOUT_TIME="$BASENAME"
+if [[ "$BASENAME" =~ ^(.*[[:space:]])([0-9]+"'"[0-9]+"\"")$ ]]; then
+  NAME_WITHOUT_TIME="${BASH_REMATCH[1]}"
+  NAME_WITHOUT_TIME="${NAME_WITHOUT_TIME%" "}"
+  TIME_SUFFIX=" ${BASH_REMATCH[2]}"
+fi
+
+if [[ $EXTRACT_ALL -eq 1 ]]; then
+  TARGETS="$SCENE_DATA"
+elif [[ -n "$SCENE_INDEX" ]]; then
   if [[ "$SCENE_INDEX" -gt "$NUM_SCENES" ]]; then
     echo "Error: --index $SCENE_INDEX out of range ($NUM_SCENES scene(s) detected)" >&2
     exit 1
   fi
-  read -r IDX START END LEN <<< "$(echo "$SCENE_DATA" | awk -v n="$SCENE_INDEX" -F'\t' 'NR==n {print $1, $2, $3, $4}')"
+  TARGETS="$(echo "$SCENE_DATA" | awk -v n="$SCENE_INDEX" -F'\t' 'NR==n')"
 else
   QUERY_SECS=$(python3 -c "
 parts = '$SCENE_TIME'.split(':')
@@ -183,7 +205,7 @@ if len(parts) == 1:   print(float(parts[0]))
 elif len(parts) == 2: print(int(parts[0]) * 60 + float(parts[1]))
 else:                 print(int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2]))
 ")
-  read -r IDX START END LEN <<< "$(echo "$SCENE_DATA" | python3 -c "
+  TARGETS="$(echo "$SCENE_DATA" | python3 -c "
 import sys
 query = $QUERY_SECS
 best = None; best_dist = float('inf')
@@ -192,48 +214,42 @@ for line in sys.stdin:
     if len(p) < 4: continue
     idx, s, e, l = int(p[0]), float(p[1]), float(p[2]), float(p[3])
     d = abs(s - query)
-    if d < best_dist: best_dist = d; best = (idx, s, e, l)
-if best: print(*best)
+    if d < best_dist: best_dist = d; best = line.rstrip()
+if best: print(best)
 ")"
 fi
 
-echo "Extracting scene $IDX: ${START}s – ${END}s (${LEN}s)"
-
 # ---------------------------------------------------------------------------
-# Output filename
-# ---------------------------------------------------------------------------
-if [[ -n "$OUTPUT_OVERRIDE" ]]; then
-  OUTPUT="$OUTPUT_OVERRIDE"
-else
-  BASENAME="${INPUT%.*}"
-  EXT="${INPUT##*.}"
-
-  TIME_SUFFIX=""
-  NAME_WITHOUT_TIME="$BASENAME"
-  if [[ "$BASENAME" =~ ^(.*[[:space:]])([0-9]+"'"[0-9]+"\"")$ ]]; then
-    NAME_WITHOUT_TIME="${BASH_REMATCH[1]}"
-    NAME_WITHOUT_TIME="${NAME_WITHOUT_TIME%" "}"
-    TIME_SUFFIX=" ${BASH_REMATCH[2]}"
-  fi
-
-  OUTPUT="${NAME_WITHOUT_TIME} scene ${IDX}${TIME_SUFFIX}.${EXT}"
-fi
-
-echo "Output will be: $OUTPUT"
-
-# ---------------------------------------------------------------------------
-# Extract
+# Extract each target scene
 # -ss before -i: fast keyframe seek; re-encoding gives frame-accurate start
 # ---------------------------------------------------------------------------
-if [[ -n "$HAS_AUDIO" ]]; then
-  ffmpeg -y -ss "$START" -i "$INPUT" -t "$LEN" \
-    -c:v libx264 -crf 18 -preset fast \
-    -c:a aac \
-    "$OUTPUT"
-else
-  ffmpeg -y -ss "$START" -i "$INPUT" -t "$LEN" \
-    -c:v libx264 -crf 18 -preset fast \
-    "$OUTPUT"
-fi
+extract_scene() {
+  local IDX="$1" START="$2" LEN="$4" OUTPUT="$5"
+  echo "Extracting scene $IDX: ${START}s (${LEN}s) → $OUTPUT"
+  if [[ -n "$HAS_AUDIO" ]]; then
+    ffmpeg -y -ss "$START" -i "$INPUT" -t "$LEN" \
+      -c:v libx264 -crf 18 -preset fast \
+      -c:a aac \
+      "$OUTPUT"
+  else
+    ffmpeg -y -ss "$START" -i "$INPUT" -t "$LEN" \
+      -c:v libx264 -crf 18 -preset fast \
+      "$OUTPUT"
+  fi
+}
 
-echo "Done: $OUTPUT"
+while IFS=$'\t' read -r IDX START END LEN; do
+  [[ -z "$IDX" ]] && continue
+  if [[ -n "$OUTPUT_OVERRIDE" ]]; then
+    if [[ $EXTRACT_ALL -eq 1 ]]; then
+      # treat as printf pattern when extracting all
+      OUTPUT="$(printf "$OUTPUT_OVERRIDE" "$IDX")"
+    else
+      OUTPUT="$OUTPUT_OVERRIDE"
+    fi
+  else
+    OUTPUT="${NAME_WITHOUT_TIME} scene ${IDX}${TIME_SUFFIX}.${EXT}"
+  fi
+  extract_scene "$IDX" "$START" "$END" "$LEN" "$OUTPUT"
+  echo "Done: $OUTPUT"
+done <<< "$TARGETS"
