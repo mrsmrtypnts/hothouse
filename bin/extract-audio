@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+#
+# Extract the audio track from a video file (stream copy, no re-encode).
+# Output extension is chosen from the source codec; defaults to .m4a.
+
+set -e
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: extract-audio [-o output] <input>
+
+  -o, --output PATH   Output path (default: same name as input, new extension)
+  -h, --help
+EOF
+}
+
+OUTPUT_OVERRIDE=""
+POSITIONALS=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o|--output)  OUTPUT_OVERRIDE="$2"; shift 2 ;;
+    --output=*)   OUTPUT_OVERRIDE="${1#*=}"; shift ;;
+    -h|--help)    usage; exit 0 ;;
+    -*)           echo "Unknown option: $1" >&2; usage; exit 1 ;;
+    *)            POSITIONALS+=("$1"); shift ;;
+  esac
+done
+
+if [[ ${#POSITIONALS[@]} -ne 1 ]]; then
+  usage
+  exit 1
+fi
+
+INPUT="${POSITIONALS[0]}"
+if [[ ! -f "$INPUT" ]]; then
+  echo "Error: file not found: $INPUT" >&2
+  exit 1
+fi
+
+CODEC=$(ffprobe -v quiet -select_streams a:0 -show_entries stream=codec_name \
+  -of default=nw=1:nk=1 "$INPUT")
+
+if [[ -z "$CODEC" ]]; then
+  echo "Error: no audio stream found in $INPUT" >&2
+  exit 1
+fi
+
+# Pick a container extension that natively carries the codec stream.
+case "$CODEC" in
+  mp3)              EXT=mp3 ;;
+  flac)             EXT=flac ;;
+  pcm_*)            EXT=wav ;;
+  opus)             EXT=opus ;;
+  vorbis)           EXT=ogg ;;
+  aac|*)            EXT=m4a ;;
+esac
+
+if [[ -n "$OUTPUT_OVERRIDE" ]]; then
+  OUTPUT="$OUTPUT_OVERRIDE"
+else
+  OUTPUT="${INPUT%.*}.${EXT}"
+fi
+
+if [[ "$OUTPUT" == "$INPUT" ]]; then
+  echo "Error: output path is the same as input: $OUTPUT" >&2
+  exit 1
+fi
+
+echo "Audio codec: $CODEC → $OUTPUT"
+ffmpeg -y -i "$INPUT" -vn -c:a copy "$OUTPUT"
+echo "Done: $OUTPUT"

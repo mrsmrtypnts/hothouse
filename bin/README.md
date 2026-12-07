@@ -20,6 +20,12 @@ Each writes a new video next to the input; the input is never modified.
 | `panels` | 1-, 2-, 3- or 4-panel side-by-side canon, each panel offset in time. `1panel`, `2panel`, `3panel` and `4panel` are symlinks that set the panel count. |
 | `retime` | Stretches or squeezes to an exact duration, preserving audio pitch. Accepts multiple inputs (concatenated, then retimed). |
 
+### Extraction
+
+| Script | What it does |
+|---|---|
+| `extract-audio` | Extracts the audio track from a video (stream copy, no re-encode). Output extension matches the source codec (`.m4a` for AAC, `.mp3`, `.flac`, `.wav`, `.opus`, `.ogg`). |
+
 ### Library maintenance
 
 | Script | What it does |
