@@ -3,20 +3,20 @@
 set -e
 
 # ---------------------------------------------------------------------------
-# panels — create a 1-, 2-, or 3-panel round-canon video (16:9 output)
+# panels — create a 1-, 2-, 3-, or 4-panel round-canon video (16:9 output)
 #
 # Usage:
-#   panels [--panels 1|2|3] [--audio all|none|N] [--offset SECONDS] <input1.mp4> [input2.mp4 ...]
-#   1panel | 2panel | 3panel [other options] <input1.mp4> [input2.mp4 ...]
+#   panels [--panels 1|2|3|4] [--audio all|none|N] [--offset SECONDS] <input1.mp4> [input2.mp4 ...]
+#   1panel | 2panel | 3panel | 4panel [other options] <input1.mp4> [input2.mp4 ...]
 #
 # Options:
-#   --panels N        Number of panels: 1, 2, or 3 (default: 3, or the N from
-#                       the invoked name — 1panel, 2panel and 3panel are
-#                       symlinks to this script; an explicit --panels wins)
+#   --panels N        Number of panels: 1, 2, 3, or 4 (default: 3, or the N
+#                       from the invoked name — 1panel … 4panel are symlinks
+#                       to this script; an explicit --panels wins)
 #   --audio MODE      Audio handling: all (default), none, or a panel number
 #                       all  — blend audio from all panels (amix)
 #                       none — strip all audio
-#                       N    — single track from panel N (1, 2, or 3)
+#                       N    — single track from panel N (1–panels)
 #   --offset SECONDS  Temporal offset between panels, in seconds (0 or more).
 #                       Default: duration / panels (the round-robin canon
 #                       effect). 0 puts all panels in sync.
@@ -25,13 +25,14 @@ set -e
 #   --reverse         Reverse panel order (default is L→R temporal flow)
 #
 # Panel layout (OFFSET = duration/panels by default, or --offset value):
-#   1-panel: A            — original, cropped to 16:9
-#   2-panel: B | A        — events flow left-to-right; --reverse gives A | B
-#   3-panel: C | B | A    — events flow left-to-right; --reverse gives A | B | C
+#   1-panel: A               — original, cropped to 16:9
+#   2-panel: B | A           — events flow left-to-right; --reverse gives A | B
+#   3-panel: C | B | A       — events flow left-to-right; --reverse gives A | B | C
+#   4-panel: D | C | B | A   — events flow left-to-right; --reverse gives A | B | C | D
 # ---------------------------------------------------------------------------
 
 usage() {
-  echo "Usage: $(basename "$0") [--panels 1|2|3] [--audio all|none|N] [--offset SECONDS] [--focus-x FRAC] [--focus-y FRAC] [--reverse] <input1.mp4> [input2.mp4 ...]" >&2
+  echo "Usage: $(basename "$0") [--panels 1|2|3|4] [--audio all|none|N] [--offset SECONDS] [--focus-x FRAC] [--focus-y FRAC] [--reverse] <input1.mp4> [input2.mp4 ...]" >&2
 }
 
 PANELS=3
@@ -40,6 +41,7 @@ case "$(basename "$0")" in
   1panel) PANELS=1 ;;
   2panel) PANELS=2 ;;
   3panel) PANELS=3 ;;
+  4panel) PANELS=4 ;;
 esac
 AUDIO_MODE=all
 OFFSET_ARG=""
@@ -101,8 +103,8 @@ if [[ ${#INPUTS[@]} -eq 0 ]]; then
   exit 1
 fi
 
-if [[ "$PANELS" != "1" && "$PANELS" != "2" && "$PANELS" != "3" ]]; then
-  echo "Error: --panels must be 1, 2, or 3" >&2
+if [[ "$PANELS" != "1" && "$PANELS" != "2" && "$PANELS" != "3" && "$PANELS" != "4" ]]; then
+  echo "Error: --panels must be 1, 2, 3, or 4" >&2
   exit 1
 fi
 
@@ -391,12 +393,20 @@ elif [[ "$PANELS" -eq 2 ]]; then
     TARGET_H=$HEIGHT
     TARGET_W=$(python3 -c "print(int($HEIGHT * 8 / 9))")
   fi
-else
+elif [[ "$PANELS" -eq 3 ]]; then
   TARGET_W=$WIDTH
   TARGET_H=$(python3 -c "print(int($WIDTH * 27 / 16))")
   if [[ $TARGET_H -gt $HEIGHT ]]; then
     TARGET_H=$HEIGHT
     TARGET_W=$(python3 -c "print(int($HEIGHT * 16 / 27))")
+  fi
+else
+  # 4-panel: each panel is 4:9
+  TARGET_W=$WIDTH
+  TARGET_H=$(python3 -c "print(int($WIDTH * 9 / 4))")
+  if [[ $TARGET_H -gt $HEIGHT ]]; then
+    TARGET_H=$HEIGHT
+    TARGET_W=$(python3 -c "print(int($HEIGHT * 4 / 9))")
   fi
 fi
 
@@ -442,9 +452,11 @@ DURATION=$(probe_duration "$CROPPED")
 if [[ $REVERSE -eq 0 ]]; then
   HSTACK2="[1:v][0:v]hstack=inputs=2[v]"
   HSTACK3="[2:v][1:v][0:v]hstack=inputs=3[v]"
+  HSTACK4="[3:v][2:v][1:v][0:v]hstack=inputs=4[v]"
 else
   HSTACK2="[0:v][1:v]hstack=inputs=2[v]"
   HSTACK3="[0:v][1:v][2:v]hstack=inputs=3[v]"
+  HSTACK4="[0:v][1:v][2:v][3:v]hstack=inputs=4[v]"
 fi
 
 # ---------------------------------------------------------------------------
@@ -506,7 +518,7 @@ elif [[ "$PANELS" -eq 2 ]]; then
       "$OUTPUT"
   fi
 
-else
+elif [[ "$PANELS" -eq 3 ]]; then
   if [[ -n "$OFFSET_ARG" ]]; then
     BASE_OFFSET="$OFFSET_ARG"
   else
@@ -516,7 +528,6 @@ else
   OFFSET_C=$(python3 -c "print(($BASE_OFFSET * 2) % $DURATION if $DURATION > 0 else 0)")
   echo "Duration: $DURATION | Offset B: $OFFSET_B | Offset C: $OFFSET_C"
 
-  # A = original, B = offset +OFFSET_B, C = offset +OFFSET_C
   A="$TMPDIR/A.mp4"
   B="$TMPDIR/B.mp4"
   C="$TMPDIR/C.mp4"
@@ -539,10 +550,53 @@ else
       -c:v libx264 -crf 18 -preset fast \
       "$OUTPUT"
   else
-    # EFF_AUDIO is a panel number (1, 2, or 3) → input index EFF_AUDIO-1
     IDX=$(( EFF_AUDIO - 1 ))
     ffmpeg -y -i "$A" -i "$B" -i "$C" \
       -filter_complex "${HSTACK3}" \
+      -map "[v]" -map "${IDX}:a" \
+      -c:v libx264 -crf 18 -preset fast \
+      -c:a aac \
+      "$OUTPUT"
+  fi
+
+else
+  if [[ -n "$OFFSET_ARG" ]]; then
+    BASE_OFFSET="$OFFSET_ARG"
+  else
+    BASE_OFFSET=$(python3 -c "print($DURATION / 4)")
+  fi
+  OFFSET_B=$(python3 -c "print($BASE_OFFSET % $DURATION if $DURATION > 0 else 0)")
+  OFFSET_C=$(python3 -c "print(($BASE_OFFSET * 2) % $DURATION if $DURATION > 0 else 0)")
+  OFFSET_D=$(python3 -c "print(($BASE_OFFSET * 3) % $DURATION if $DURATION > 0 else 0)")
+  echo "Duration: $DURATION | Offset B: $OFFSET_B | Offset C: $OFFSET_C | Offset D: $OFFSET_D"
+
+  A="$TMPDIR/A.mp4"
+  B="$TMPDIR/B.mp4"
+  C="$TMPDIR/C.mp4"
+  D="$TMPDIR/D.mp4"
+
+  cp "$CROPPED" "$A"
+  build_rotated_panel "$CROPPED" "$DURATION" "$OFFSET_B" "$B" "B"
+  build_rotated_panel "$CROPPED" "$DURATION" "$OFFSET_C" "$C" "C"
+  build_rotated_panel "$CROPPED" "$DURATION" "$OFFSET_D" "$D" "D"
+
+  if [[ "$EFF_AUDIO" == "all" ]]; then
+    ffmpeg -y -i "$A" -i "$B" -i "$C" -i "$D" \
+      -filter_complex "${HSTACK4};[0:a][1:a][2:a][3:a]amix=inputs=4:normalize=0[a]" \
+      -map "[v]" -map "[a]" \
+      -c:v libx264 -crf 18 -preset fast \
+      -c:a aac \
+      "$OUTPUT"
+  elif [[ "$EFF_AUDIO" == "none" ]]; then
+    ffmpeg -y -i "$A" -i "$B" -i "$C" -i "$D" \
+      -filter_complex "${HSTACK4}" \
+      -map "[v]" \
+      -c:v libx264 -crf 18 -preset fast \
+      "$OUTPUT"
+  else
+    IDX=$(( EFF_AUDIO - 1 ))
+    ffmpeg -y -i "$A" -i "$B" -i "$C" -i "$D" \
+      -filter_complex "${HSTACK4}" \
       -map "[v]" -map "${IDX}:a" \
       -c:v libx264 -crf 18 -preset fast \
       -c:a aac \
