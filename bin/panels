@@ -22,15 +22,16 @@ set -e
 #                       effect). 0 puts all panels in sync.
 #   --focus-x FRAC    Horizontal focus point for the crop, 0.0-1.0 (default 0.5, centered)
 #   --focus-y FRAC    Vertical focus point for the crop, 0.0-1.0 (default 0.5, centered)
+#   --reverse         Reverse panel order (default is L→R temporal flow)
 #
 # Panel layout (OFFSET = duration/panels by default, or --offset value):
-#   1-panel: A          — original, cropped to 16:9
-#   2-panel: A | B      — A=original, B=offset +OFFSET
-#   3-panel: A | B | C  — A=original, B=offset +OFFSET, C=offset +2*OFFSET
+#   1-panel: A            — original, cropped to 16:9
+#   2-panel: B | A        — events flow left-to-right; --reverse gives A | B
+#   3-panel: C | B | A    — events flow left-to-right; --reverse gives A | B | C
 # ---------------------------------------------------------------------------
 
 usage() {
-  echo "Usage: $(basename "$0") [--panels 1|2|3] [--audio all|none|N] [--offset SECONDS] [--focus-x FRAC] [--focus-y FRAC] <input1.mp4> [input2.mp4 ...]" >&2
+  echo "Usage: $(basename "$0") [--panels 1|2|3] [--audio all|none|N] [--offset SECONDS] [--focus-x FRAC] [--focus-y FRAC] [--reverse] <input1.mp4> [input2.mp4 ...]" >&2
 }
 
 PANELS=3
@@ -44,6 +45,7 @@ AUDIO_MODE=all
 OFFSET_ARG=""
 FOCUS_X=0.5
 FOCUS_Y=0.5
+REVERSE=0
 INPUTS=()
 
 # Parse arguments
@@ -77,6 +79,7 @@ while [[ $# -gt 0 ]]; do
     --focus-x=*) FOCUS_X="${1#*=}"; shift ;;
     --focus-y)   FOCUS_Y="$2"; shift 2 ;;
     --focus-y=*) FOCUS_Y="${1#*=}"; shift ;;
+    --reverse)   REVERSE=1; shift ;;
     -h|--help)
       usage
       exit 0
@@ -118,6 +121,10 @@ if [[ -n "$OFFSET_ARG" ]]; then
   if [[ "$PANELS" == "1" ]]; then
     echo "Note: --offset has no effect with --panels 1 (single panel, nothing to offset)." >&2
   fi
+fi
+
+if [[ $REVERSE -eq 1 && "$PANELS" == "1" ]]; then
+  echo "Note: --reverse has no effect with --panels 1 (single panel, no order to reverse)." >&2
 fi
 
 for name in FOCUS_X FOCUS_Y; do
@@ -430,6 +437,16 @@ ffmpeg -y -i "$SOURCE" \
 
 DURATION=$(probe_duration "$CROPPED")
 
+# Default order (REVERSE=0): C|B|A / B|A — events flow left-to-right
+# Reversed order (REVERSE=1): A|B|C / A|B — events flow right-to-left
+if [[ $REVERSE -eq 0 ]]; then
+  HSTACK2="[1:v][0:v]hstack=inputs=2[v]"
+  HSTACK3="[2:v][1:v][0:v]hstack=inputs=3[v]"
+else
+  HSTACK2="[0:v][1:v]hstack=inputs=2[v]"
+  HSTACK3="[0:v][1:v][2:v]hstack=inputs=3[v]"
+fi
+
 # ---------------------------------------------------------------------------
 # Step 2: Build offset panels and compose output
 # ---------------------------------------------------------------------------
@@ -467,14 +484,14 @@ elif [[ "$PANELS" -eq 2 ]]; then
 
   if [[ "$EFF_AUDIO" == "all" ]]; then
     ffmpeg -y -i "$A" -i "$B" \
-      -filter_complex "[0:v][1:v]hstack=inputs=2[v];[0:a][1:a]amix=inputs=2:normalize=0[a]" \
+      -filter_complex "${HSTACK2};[0:a][1:a]amix=inputs=2:normalize=0[a]" \
       -map "[v]" -map "[a]" \
       -c:v libx264 -crf 18 -preset fast \
       -c:a aac \
       "$OUTPUT"
   elif [[ "$EFF_AUDIO" == "none" ]]; then
     ffmpeg -y -i "$A" -i "$B" \
-      -filter_complex "[0:v][1:v]hstack=inputs=2[v]" \
+      -filter_complex "${HSTACK2}" \
       -map "[v]" \
       -c:v libx264 -crf 18 -preset fast \
       "$OUTPUT"
@@ -482,7 +499,7 @@ elif [[ "$PANELS" -eq 2 ]]; then
     # EFF_AUDIO is a panel number (1 or 2) → input index EFF_AUDIO-1
     IDX=$(( EFF_AUDIO - 1 ))
     ffmpeg -y -i "$A" -i "$B" \
-      -filter_complex "[0:v][1:v]hstack=inputs=2[v]" \
+      -filter_complex "${HSTACK2}" \
       -map "[v]" -map "${IDX}:a" \
       -c:v libx264 -crf 18 -preset fast \
       -c:a aac \
@@ -510,14 +527,14 @@ else
 
   if [[ "$EFF_AUDIO" == "all" ]]; then
     ffmpeg -y -i "$A" -i "$B" -i "$C" \
-      -filter_complex "[0:v][1:v][2:v]hstack=inputs=3[v];[0:a][1:a][2:a]amix=inputs=3:normalize=0[a]" \
+      -filter_complex "${HSTACK3};[0:a][1:a][2:a]amix=inputs=3:normalize=0[a]" \
       -map "[v]" -map "[a]" \
       -c:v libx264 -crf 18 -preset fast \
       -c:a aac \
       "$OUTPUT"
   elif [[ "$EFF_AUDIO" == "none" ]]; then
     ffmpeg -y -i "$A" -i "$B" -i "$C" \
-      -filter_complex "[0:v][1:v][2:v]hstack=inputs=3[v]" \
+      -filter_complex "${HSTACK3}" \
       -map "[v]" \
       -c:v libx264 -crf 18 -preset fast \
       "$OUTPUT"
@@ -525,7 +542,7 @@ else
     # EFF_AUDIO is a panel number (1, 2, or 3) → input index EFF_AUDIO-1
     IDX=$(( EFF_AUDIO - 1 ))
     ffmpeg -y -i "$A" -i "$B" -i "$C" \
-      -filter_complex "[0:v][1:v][2:v]hstack=inputs=3[v]" \
+      -filter_complex "${HSTACK3}" \
       -map "[v]" -map "${IDX}:a" \
       -c:v libx264 -crf 18 -preset fast \
       -c:a aac \
