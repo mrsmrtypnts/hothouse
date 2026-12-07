@@ -27,6 +27,7 @@ def _venv_is_current() -> bool:
         VENV_PYTHON.exists()
         and REQUIREMENTS_HASH_FILE.exists()
         and REQUIREMENTS_HASH_FILE.read_text().strip() == _requirements_hash()
+        and _venv_site_packages().exists()
     )
 
 
