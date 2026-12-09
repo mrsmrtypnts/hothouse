@@ -258,6 +258,7 @@ if [[ -z "$DURATION" ]]; then
   echo "Error: could not determine duration of input" >&2
   exit 1
 fi
+FPS=$(probe_fps "$INPUT_FILE")
 HAS_AUDIO=$(probe_has_audio "$INPUT_FILE")
 
 if [[ "$TO_STDOUT" -eq 0 ]]; then
@@ -274,12 +275,17 @@ fi
 mkdir -p "$TMPDIR/segments"
 
 BOUNDARIES=$(python3 -c "
-d = $DURATION
+# Compute boundaries in whole frames so every segment has an integer frame
+# count and there is zero accumulated drift in the output duration.
+fps_num, fps_den = map(int, '$FPS'.split('/'))
+fps = fps_num / fps_den
+total_frames = round($DURATION * fps)
 n = $SEGMENTS
+bdry = [(i * total_frames) // n for i in range(n + 1)]
 for i in range(n):
-    start = d * i / n
-    dur = d * (i + 1) / n - start
-    print(f'{start:.6f} {dur:.6f}')
+    start = bdry[i] * fps_den / fps_num
+    dur   = (bdry[i + 1] - bdry[i]) * fps_den / fps_num
+    print(f'{start:.10f} {dur:.10f}')
 ")
 
 readarray -t BOUNDARY_LINES <<< "$BOUNDARIES"
