@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+#
+# Remove the audio track from a video (stream copy, no re-encode).
+
+set -e
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: mute-video [-o output] <input>...
+
+  -o, --output PATH   Output path (single input only)
+  -h, --help
+EOF
+}
+
+OUTPUT_OVERRIDE=""
+POSITIONALS=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o|--output)  OUTPUT_OVERRIDE="$2"; shift 2 ;;
+    --output=*)   OUTPUT_OVERRIDE="${1#*=}"; shift ;;
+    -h|--help)    usage; exit 0 ;;
+    -*)           echo "Unknown option: $1" >&2; usage; exit 1 ;;
+    *)            POSITIONALS+=("$1"); shift ;;
+  esac
+done
+
+if [[ ${#POSITIONALS[@]} -eq 0 ]]; then
+  usage
+  exit 1
+fi
+
+if [[ -n "$OUTPUT_OVERRIDE" && ${#POSITIONALS[@]} -gt 1 ]]; then
+  echo "Error: -o/--output can't be used with multiple inputs" >&2
+  exit 1
+fi
+
+for INPUT in "${POSITIONALS[@]}"; do
+  if [[ ! -f "$INPUT" ]]; then
+    echo "Error: file not found: $INPUT" >&2
+    exit 1
+  fi
+
+  if [[ -n "$OUTPUT_OVERRIDE" ]]; then
+    OUTPUT="$OUTPUT_OVERRIDE"
+  else
+    BASENAME="${INPUT%.*}"
+    EXT="${INPUT##*.}"
+
+    TIME_SUFFIX=""
+    NAME_WITHOUT_TIME="$BASENAME"
+    if [[ "$BASENAME" =~ ^(.*[[:space:]])([0-9]+"'"[0-9]+"\"")$ ]]; then
+      NAME_WITHOUT_TIME="${BASH_REMATCH[1]}"
+      NAME_WITHOUT_TIME="${NAME_WITHOUT_TIME%" "}"
+      TIME_SUFFIX=" ${BASH_REMATCH[2]}"
+    fi
+
+    OUTPUT="${NAME_WITHOUT_TIME} muted${TIME_SUFFIX}.${EXT}"
+  fi
+
+  echo "$INPUT → $OUTPUT"
+  ffmpeg -y -i "$INPUT" -c:v copy -an "$OUTPUT"
+  echo "Done: $OUTPUT"
+done

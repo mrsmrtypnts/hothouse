@@ -25,6 +25,7 @@ Each writes a new video next to the input; the input is never modified.
 | Script | What it does |
 |---|---|
 | `extract-audio` | Extracts the audio track from a video (stream copy, no re-encode). Output extension matches the source codec (`.m4a` for AAC, `.mp3`, `.flac`, `.wav`, `.opus`, `.ogg`). |
+| `mute-video` | Removes the audio track from a video (stream copy, no re-encode). Accepts multiple inputs. |
 
 ### Library maintenance
 
