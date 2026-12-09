@@ -318,8 +318,8 @@ done
 echo "Shuffling and concatenating..." >&2
 
 if [[ "$TO_STDOUT" -eq 1 ]]; then
-  ffmpeg -nostdin -y -loglevel error -f concat -safe 0 -i "$CONCAT_LIST" -c copy -f matroska -
+  ffmpeg -nostdin -y -loglevel error -f concat -safe 0 -i "$CONCAT_LIST" -c copy -t "$DURATION" -f matroska -
 else
-  ffmpeg -nostdin -y -loglevel error -f concat -safe 0 -i "$CONCAT_LIST" -c copy "$OUTPUT"
+  ffmpeg -nostdin -y -loglevel error -f concat -safe 0 -i "$CONCAT_LIST" -c copy -t "$DURATION" "$OUTPUT"
   echo "Done: $OUTPUT" >&2
 fi
