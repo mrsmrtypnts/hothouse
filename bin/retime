@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 #
 # Stretch (or squeeze) a video to an exact target duration, preserving audio
-# pitch. With multiple inputs, they're concatenated in order first, then the
-# whole result is stretched.
+# pitch. Multiple inputs are each retimed independently to the same target.
 #
 # Video is retimed with setpts and resampled to a constant frame rate (frames
 # are duplicated when slowing down, dropped when speeding up). Audio is
@@ -17,12 +16,11 @@ Usage: retime [-o output.mp4] <target> <input>...
 
   target   Duration of the output: seconds (12, 12.5), m:ss (1:30, 1:30.5),
            or the filename style 1'30" (quote it for the shell).
-  input    One or more videos. Multiple inputs are concatenated in order
-           (scaled/padded to the first input's size and frame rate), then
-           stretched as a whole.
+  input    One or more videos. Multiple inputs are each retimed independently
+           to the same target, producing one output file per input.
 
-  -o, --output   Output path. Default: "<first input name> <target>.mp4",
-                 replacing any existing m'ss" suffix on the name.
+  -o, --output   Output path (single input only). Default: "<input name>
+                 <target>.mp4", replacing any existing m'ss" suffix.
   --duration     Print the current duration of the input(s) and exit.
 EOF
 }
@@ -99,6 +97,18 @@ for f in "${INPUTS[@]}"; do
     exit 1
   fi
 done
+
+# Multiple inputs: retime each independently.
+if [[ ${#INPUTS[@]} -gt 1 ]]; then
+  if [[ -n "$OUTPUT" ]]; then
+    echo "Error: -o/--output can't be used with multiple inputs" >&2
+    exit 1
+  fi
+  for f in "${INPUTS[@]}"; do
+    "$0" "$TARGET_RAW" "$f"
+  done
+  exit 0
+fi
 
 probe() {  # probe <file> <stream-selector> <entries>
   ffprobe -v error -select_streams "$2" -show_entries "$3" -of default=nw=1:nk=1 "$1" | head -1
