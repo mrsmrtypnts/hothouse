@@ -69,9 +69,16 @@ Only changes to `breeder/*.py` (`server.py`, `config.py`, `store.py`, `mutate.py
 
 **trove**: never read, display, or analyze the real scan cache (`~/.cache/trove/cache.jsonl`), comparisons log (`~/.local/share/trove/comparisons.jsonl`), or `trove/model.json`. Use fabricated file paths and `HOME=<scratch dir>` instead (isolates the cache/config/comparisons-log paths, all `Path.home()`-relative). `trove/model.json` is the one exception `HOME` doesn't cover — it's resolved relative to the code (`Path(__file__).parent`), not `$HOME`, so it's always whatever checkout/worktree you're running from; working in your own worktree (see "Concurrent sessions" below) already isolates it as a side effect.
 
-# Studio's render() gotcha
+# Studio's rendering model
 
-`breeder/static_v2/app.js`'s `render()` does a full `root.replaceChildren()` DOM rebuild, including on every poll tick while any node is pending. This has already caused two real bugs from the same root cause: the prompt textarea losing focus while the user was actively typing, and a panel-splitter drag breaking mid-gesture when a poll tick fired during it. Guards now exist for both (`isEditingDetailPanel()`, `isDraggingSplitter`) inside `render()`. Any new interactive gesture added to Studio (dragging, in-place editing, anything stateful that isn't just "click and navigate") should be checked against this same failure mode before it ships.
+`breeder/static_v2/app.js` used to have one `render()` that refetched everything and rebuilt the whole page on every click, arrow key and 1.5s poll tick. That caused a long series of bugs: focus loss in the prompt box, broken splitter drags, scroll snapping, reset textarea sizes, and slow arrow-key navigation. Guards on top of it kept missing cases. It was replaced (see the "Rendering model" comment in `app.js`):
+
+- The page shell and browser panel are built once.
+- The grid is synced by id (`syncGrid()`); cards are reused.
+- Navigation is fetch-free and rebuilds only the detail panel (`renderDetail()`).
+- Polls (`pollTick()`) never touch the detail panel's form; they only re-sync the grid and corpus panel and swap the focused image area.
+
+Keep it that way: never rebuild the detail panel or browser panel from a poll, and don't reintroduce a whole-page rebuild.
 
 # breeder/INBOX.md
 

@@ -59,13 +59,18 @@ function currentNodeId() {
   return new URLSearchParams(location.search).get("n");
 }
 
-function navigate(id) {
+// Selecting a node is purely client-side: everything needed to draw it is
+// already in nodesById (fetched by refresh()/pollTick()), so this never
+// waits on the network -- it just moves the selection highlight on the
+// existing grid and rebuilds the detail panel. See the "Rendering model"
+// note above applyNodes() for the overall design.
+function navigate(id, { scroll = false } = {}) {
   const url = id ? `?n=${id}` : location.pathname;
   history.pushState({}, "", url);
   expandedCrumbsFor = null;
-  render();
+  showFocus({ scroll });
 }
-window.addEventListener("popstate", () => render());
+window.addEventListener("popstate", () => showFocus({ scroll: true }));
 
 let pollTimer = null;
 function stopPolling() {
@@ -73,59 +78,44 @@ function stopPolling() {
   pollTimer = null;
 }
 
-function gridColumnCount(cards) {
-  if (!cards.length) return 1;
-  const firstTop = cards[0].getBoundingClientRect().top;
-  let count = 0;
-  for (const c of cards) {
-    if (Math.abs(c.getBoundingClientRect().top - firstTop) < 2) count++;
-    else break;
-  }
-  return count || 1;
+// read straight off the grid's resolved CSS columns -- O(1), unlike
+// measuring card positions, which forces a layout pass over the grid
+function gridColumnCount() {
+  if (!gridEl) return 1;
+  const cols = getComputedStyle(gridEl).gridTemplateColumns.split(" ").filter(Boolean).length;
+  return cols || 1;
 }
 
-// set right before navigate() from arrow-key nav specifically, and consumed
-// by the next render() -- so only a keyboard-driven jump scrolls the grid,
-// not every render (a poll tick firing every 1.5s while something's
-// generating must never fight the user's own scrolling)
-let scrollSelectedIntoView = false;
-
-// which node's detail panel was rendered last -- lets render() tell a poll
-// tick re-rendering the *same* node (preserve scroll, e.g. so a poll firing
-// while you're scrolling down toward the Breed button can't snap you back to
-// the top mid-scroll) apart from actually navigating to a *different* node
-// (reset scroll to the top, since it's all new content)
+// which node's detail panel was rendered last -- lets renderDetail() tell a
+// re-render of the *same* node (preserve scroll and textarea sizes) apart
+// from actually navigating to a *different* node (reset scroll to the top,
+// since it's all new content)
 let lastDetailFocusId = null;
 
-// Reads ids straight from the currently-rendered .thumb-card elements
-// (which already reflect any active keyword/depth filter), rather than the
-// full unfiltered node list -- otherwise arrow-key navigation would jump to
-// nodes that aren't even visible in a filtered view.
+// Walks visibleIds (the grid's current, already-filtered order -- see
+// syncGrid), not the full node list, so arrow keys never jump to a node
+// hidden by the keyword/descendant filter.
 document.addEventListener("keydown", (e) => {
   if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
   if (lightboxEl) return; // the lightbox's own keydown handler owns arrow keys while it's open
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
   const active = document.activeElement;
   if (active && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName)) return;
 
-  const cards = Array.from(document.querySelectorAll(".thumb-card"));
-  if (!cards.length) return;
-  const ids = cards.map((c) => new URLSearchParams(c.getAttribute("href").slice(1)).get("n"));
-  const idx = ids.indexOf(currentNodeId());
+  if (!visibleIds.length) return;
+  const idx = visibleIds.indexOf(currentFocusId());
   if (idx === -1) return;
 
-  const cols = gridColumnCount(cards);
+  const cols = gridColumnCount();
   let nextIdx = idx;
   if (e.key === "ArrowRight") nextIdx = idx + 1;
   else if (e.key === "ArrowLeft") nextIdx = idx - 1;
   else if (e.key === "ArrowDown") nextIdx = idx + cols;
   else if (e.key === "ArrowUp") nextIdx = idx - cols;
-  nextIdx = Math.max(0, Math.min(ids.length - 1, nextIdx));
+  nextIdx = Math.max(0, Math.min(visibleIds.length - 1, nextIdx));
 
-  if (nextIdx !== idx) {
-    e.preventDefault();
-    scrollSelectedIntoView = true;
-    navigate(ids[nextIdx]);
-  }
+  e.preventDefault();
+  if (nextIdx !== idx) navigate(visibleIds[nextIdx], { scroll: true });
 });
 
 // document-wide, not scoped to the detail panel, so it works regardless of
@@ -154,11 +144,6 @@ function setBrowserWidth(px) {
   sessionStorage.setItem("breederV2BrowserWidth", String(px));
 }
 
-// true while a splitter drag is active -- render() must not tear down the DOM
-// mid-drag (see buildSplitter): that would detach the panel/splitter the drag
-// is holding onto while document-level mousemove/mouseup listeners stay bound
-// to now-orphaned elements, producing exactly the "weird things" that follow
-let isDraggingSplitter = false;
 
 const DEFAULT_FORM_WIDTH = 420;
 const MIN_FORM_WIDTH = 320;
@@ -179,7 +164,6 @@ function buildImageFormSplitter(formEl) {
   const splitter = el("div", { class: "splitter" });
   splitter.addEventListener("mousedown", (e) => {
     e.preventDefault();
-    isDraggingSplitter = true;
     const startX = e.clientX;
     const startWidth = formEl.getBoundingClientRect().width;
     splitter.classList.add("dragging");
@@ -192,7 +176,6 @@ function buildImageFormSplitter(formEl) {
       formEl.style.flexBasis = `${next}px`;
     }
     function onUp() {
-      isDraggingSplitter = false;
       splitter.classList.remove("dragging");
       setFormWidth(formEl.getBoundingClientRect().width);
       document.removeEventListener("mousemove", onMove);
@@ -208,7 +191,6 @@ function buildSplitter(browserPanel) {
   const splitter = el("div", { class: "splitter" });
   splitter.addEventListener("mousedown", (e) => {
     e.preventDefault();
-    isDraggingSplitter = true;
     const startX = e.clientX;
     const startWidth = browserPanel.getBoundingClientRect().width;
     splitter.classList.add("dragging");
@@ -221,7 +203,6 @@ function buildSplitter(browserPanel) {
       browserPanel.style.width = `${next}px`;
     }
     function onUp() {
-      isDraggingSplitter = false;
       splitter.classList.remove("dragging");
       setBrowserWidth(browserPanel.getBoundingClientRect().width);
       document.removeEventListener("mousemove", onMove);
@@ -239,11 +220,11 @@ function buildSplitter(browserPanel) {
 let formSpec = null;
 let formFocusId = null;
 
-// refreshed every render() alongside allNodes/knownModels -- read by the
+// refreshed by every refresh()/pollTick() alongside allNodes -- read by the
 // corpus panel and by the lora-mutations warning in the breed controls
 let corpusSummary = null;
 
-// set right when the user clicks "rescan now", cleared once a render()
+// set right when the user clicks "rescan now", cleared once a poll
 // actually observes corpusSummary.scanning -- covers the gap between firing
 // the scan request and the backend flag flipping true, which otherwise the
 // poll-scheduling check below would miss entirely (it only fires again when
@@ -293,13 +274,25 @@ function persistentMap(storageKeyPrefix) {
 const stickyDebounceTimers = new Map();
 function postStickyDebounced(nodeId, field, value) {
   if (!nodeId || nodeId === "new") return; // no server node to persist against yet
+  // mirror it into the local copy right away: navigating away and back
+  // reads sticky from nodesById (no fetch), which must not lag the debounce.
+  // Also remembered in unsavedSticky until the write lands, so a poll that
+  // replaces nodesById in the meantime can't revert it (see applyNodes).
+  const local = nodesById.get(nodeId);
+  if (local) local.sticky = { ...(local.sticky || {}), [field]: value };
   const key = `${nodeId}:${field}`;
+  unsavedSticky.set(key, { nodeId, field, value });
   clearTimeout(stickyDebounceTimers.get(key));
   stickyDebounceTimers.set(key, setTimeout(() => {
     stickyDebounceTimers.delete(key);
-    api.post(`/api/nodes/${nodeId}/sticky`, { [field]: value }).catch(() => {});
+    api.post(`/api/nodes/${nodeId}/sticky`, { [field]: value })
+      .catch(() => {})
+      .finally(() => {
+        if (unsavedSticky.get(key)?.value === value) unsavedSticky.delete(key);
+      });
   }, 400));
 }
+const unsavedSticky = new Map();
 
 // in-progress edits (diff-dismissed state) for any focus *other than the
 // current one*, keyed by focus id ("new" is a valid key too) -- so
@@ -421,7 +414,7 @@ function switchFormFocus(newFocusId, defaultMode = "txt2img", defaultDenoise = 0
 // is up, since this one takes over arrow keys for flipping between images
 let lightboxEl = null;
 // which node the lightbox is currently showing -- kept in sync with the URL
-// via history.replaceState on every flip (not a full navigate()/render(),
+// via history.replaceState on every flip (not a full navigate(),
 // which would rebuild the whole detail-panel behind the lightbox on every
 // keystroke while rapidly flipping through images -- wasted work for
 // something purely cosmetic mid-flip). Reconciled with the real app state
@@ -484,19 +477,18 @@ function lightboxPlaceholder(status) {
 // steps to the adjacent thumbnail in the same order the grid shows them,
 // one card per keypress regardless of its status (see lightboxPlaceholder)
 function moveLightbox(delta) {
-  const cards = Array.from(document.querySelectorAll(".thumb-card"));
-  if (!cards.length) return;
-  const ids = cards.map((c) => new URLSearchParams(c.getAttribute("href").slice(1)).get("n"));
-  let idx = ids.indexOf(lightboxNodeId);
+  let idx = visibleIds.indexOf(lightboxNodeId);
   if (idx === -1) return;
   idx += delta;
-  if (idx < 0 || idx >= ids.length) return;
-  lightboxNodeId = ids[idx];
+  if (idx < 0 || idx >= visibleIds.length) return;
+  lightboxNodeId = visibleIds[idx];
   history.replaceState({}, "", `?n=${lightboxNodeId}`);
-  const card = cards[idx];
+  const node = nodesById.get(lightboxNodeId);
   const content = lightboxEl.querySelector(".img-lightbox-content");
   content.replaceChildren();
-  content.appendChild(card.dataset.full ? el("img", { src: card.dataset.full, alt: "full size" }) : lightboxPlaceholder(card.dataset.status));
+  content.appendChild(node && node.status === "done"
+    ? el("img", { src: `/images/${node.image_file}`, alt: "full size" })
+    : lightboxPlaceholder(node ? node.status : "pending"));
 }
 
 // handles both directions of the lightbox's Enter shortcut in one listener
@@ -689,6 +681,15 @@ function showMutationHoverPreview(node, parentSpec, anchorEl) {
 // result shouldn't count as having seen the new one, so there's no separate
 // "mark unviewed" call needed here.
 function markNodeViewed(id) {
+  const node = nodesById.get(id);
+  if (!node || node.viewed) return;
+  node.viewed = true;
+  // drop the unread dot in place rather than waiting for the next refresh
+  const entry = cardCache.get(id);
+  if (entry) {
+    entry.card.querySelector(".unread-dot")?.remove();
+    entry.sig = cardSig(node);
+  }
   api.post(`/api/nodes/${id}/viewed`, {});
 }
 
@@ -721,7 +722,7 @@ function thumbCard(node, selected) {
       e.stopPropagation();
       if (!confirm("forget this generation?")) return;
       await api.del(`/api/nodes/${node.id}`);
-      render();
+      refresh();
     });
     card.appendChild(delBtn);
   }
@@ -741,7 +742,7 @@ function thumbCard(node, selected) {
       e.stopPropagation();
       retryBtn.disabled = true;
       await api.post(`/api/nodes/${node.id}/retry`, {});
-      render();
+      refresh();
     });
     card.appendChild(retryBtn);
     card.addEventListener("mouseenter", () => showErrorHoverPreview(node, card));
@@ -800,6 +801,14 @@ function computeDescendantCounts(allNodes) {
 function buildCorpusPanel() {
   const wrap = el("div", { class: "corpus-panel" });
   wrap.style.display = getCorpusPanelOpen() ? "" : "none";
+  fillCorpusPanel(wrap);
+  return wrap;
+}
+
+// (re)fills the persistent corpus panel's contents from corpusSummary --
+// called on every refresh/poll, and only ever touches this panel
+function fillCorpusPanel(wrap) {
+  wrap.replaceChildren();
   const s = corpusSummary;
 
   const status = el("div", { class: "corpus-status" });
@@ -816,13 +825,11 @@ function buildCorpusPanel() {
   }
 
   if (s && s.scanning) {
-    // a scan (startup or periodic) is running in the background -- the
-    // "still scanning" case in render()'s own single poll-scheduling check
-    // below keeps checking back until it finishes, same mechanism as the
-    // pending-node case, rather than this panel scheduling its own
-    // independent timer (see the render() gotcha note there for why that
-    // was a real bug: an untracked, self-multiplying setTimeout chain that
-    // could pile up into a page-freezing request storm).
+    // a scan (startup or periodic) is running in the background --
+    // schedulePoll()'s "still scanning" case keeps checking back until it
+    // finishes, same mechanism as the pending-node case. This panel must
+    // not schedule its own timer: an untracked, self-multiplying setTimeout
+    // chain here once piled up into a page-freezing request storm.
     const progress = s.scan_progress;
     if (progress && progress.total > 0) {
       const pct = Math.round((progress.done / progress.total) * 100);
@@ -850,15 +857,12 @@ function buildCorpusPanel() {
     expectScanSoon = true;
     expectScanSoonSince = Date.now();
     // fire-and-forget: the endpoint doesn't resolve until the scan is fully
-    // done, so awaiting it here would block this render() from firing again
-    // until completion -- exactly the "no live progress" bug this is fixing.
-    // The poll loop (see render()'s scheduling check) picks up progress from
-    // here instead.
+    // done, so awaiting it would mean no live progress. The poll loop (see
+    // schedulePoll) picks up progress from here instead.
     api.post("/api/corpus/scan", {});
-    render();
+    schedulePoll();
   });
   wrap.appendChild(rescanBtn);
-  return wrap;
 }
 
 function nodeMatchesKeyword(node, keyword) {
@@ -869,7 +873,7 @@ function nodeMatchesKeyword(node, keyword) {
   return prompt.includes(k) || neg.includes(k);
 }
 
-function buildBrowserPanel(allNodes, focusId) {
+function buildBrowserPanel() {
   const panel = el("div", { class: "browser-panel" });
   const headerRow = el("div", { class: "browser-header" });
   const titleGroup = el("div", { class: "browser-title" });
@@ -881,6 +885,7 @@ function buildBrowserPanel(allNodes, focusId) {
   panel.appendChild(headerRow);
 
   const corpusPanel = buildCorpusPanel();
+  corpusPanelEl = corpusPanel;
   corpusToggle.addEventListener("click", () => {
     const open = corpusPanel.style.display === "none";
     corpusPanel.style.display = open ? "" : "none";
@@ -888,23 +893,11 @@ function buildBrowserPanel(allNodes, focusId) {
   });
   panel.appendChild(corpusPanel);
 
-  const descendantCounts = computeDescendantCounts(allNodes);
   const grid = el("div", { class: "thumb-grid" });
+  gridEl = grid;
 
-  function renderGrid() {
-    const keyword = keywordInput.value;
-    const minDescendants = parseInt(minDescendantsSelect.value, 10) || 0;
-    grid.replaceChildren();
-    for (const node of allNodes) {
-      if (minDescendants > 0 && (descendantCounts.get(node.id) || 0) < minDescendants) continue;
-      if (!nodeMatchesKeyword(node, keyword)) continue;
-      grid.appendChild(thumbCard(node, node.id === focusId));
-    }
-  }
-
-  // filtering only ever touches `grid`'s own children -- never triggers a
-  // full render(), which would tear down these very inputs mid-keystroke
-  // (see the render() gotcha noted elsewhere in this file)
+  // this panel is built exactly once; filtering only re-syncs the grid's
+  // children (reusing existing cards), never these inputs
   const filterBar = el("div", { class: "filter-bar" });
   const keywordWrap = el("div", { class: "keyword-filter-wrap" });
   const keywordInput = el("input", { type: "text", placeholder: "filter by keyword..." });
@@ -917,13 +910,13 @@ function buildBrowserPanel(allNodes, focusId) {
   keywordInput.addEventListener("input", () => {
     setKeywordFilter(keywordInput.value);
     updateKeywordClearVisibility();
-    renderGrid();
+    syncGrid();
   });
   keywordClear.addEventListener("click", () => {
     keywordInput.value = "";
     setKeywordFilter("");
     updateKeywordClearVisibility();
-    renderGrid();
+    syncGrid();
     keywordInput.focus();
   });
   updateKeywordClearVisibility();
@@ -947,20 +940,81 @@ function buildBrowserPanel(allNodes, focusId) {
   const stored = getMinDescendantCount();
   const initial = [...DESCENDANT_THRESHOLDS].reverse().find((n) => n <= stored) ?? 0;
   minDescendantsSelect.value = String(initial);
+  setMinDescendantCount(initial); // syncGrid reads the stored value
   minDescendantsSelect.title = "only show items with at least this many total descendants (children, grandchildren, etc.)";
   minDescendantsSelect.addEventListener("change", () => {
     setMinDescendantCount(parseInt(minDescendantsSelect.value, 10) || 0);
-    renderGrid();
+    syncGrid();
   });
   descendantsWrap.appendChild(minDescendantsSelect);
 
   filterBar.appendChild(keywordWrap);
   filterBar.appendChild(descendantsWrap);
   panel.appendChild(filterBar);
-
-  renderGrid();
   panel.appendChild(grid);
   return panel;
+}
+
+// ---- grid: keyed, incremental ----
+//
+// One <a.thumb-card> per node, cached by id and reused across every
+// refresh, poll and filter change. A card is rebuilt only when something it
+// displays changes (cardSig); selection is a class toggle on two cards.
+// With thousands of nodes this is the difference between touching ~2
+// elements per arrow key and rebuilding thousands.
+let gridEl = null;
+let corpusPanelEl = null;
+const cardCache = new Map(); // id -> { card, sig }
+let visibleIds = []; // grid order after filtering -- arrow keys/lightbox walk this
+let selectedCardId = null;
+
+function cardSig(node) {
+  return `${node.status}|${node.image_file || ""}|${node.viewed ? 1 : 0}`;
+}
+
+function syncGrid() {
+  if (!gridEl) return;
+  const keyword = getKeywordFilter();
+  const minDescendants = getMinDescendantCount();
+  const wanted = [];
+  const ids = [];
+  for (const node of allNodes) {
+    if (minDescendants > 0 && (descendantCounts.get(node.id) || 0) < minDescendants) continue;
+    if (!nodeMatchesKeyword(node, keyword)) continue;
+    let entry = cardCache.get(node.id);
+    const sig = cardSig(node);
+    if (!entry || entry.sig !== sig) {
+      // a replaced card never gets its mouseleave -- don't orphan a hover
+      // preview anchored to it
+      if (entry && entry.card.matches(":hover")) hideHoverPreview();
+      const card = thumbCard(node, node.id === selectedCardId);
+      if (entry && entry.card.parentNode === gridEl) gridEl.replaceChild(card, entry.card);
+      entry = { card, sig };
+      cardCache.set(node.id, entry);
+    }
+    wanted.push(entry.card);
+    ids.push(node.id);
+  }
+  for (const id of cardCache.keys()) {
+    if (!nodesById.has(id)) cardCache.delete(id);
+  }
+  // only reorder/insert/remove when the visible sequence actually changed
+  const current = gridEl.children;
+  let same = current.length === wanted.length;
+  for (let i = 0; same && i < wanted.length; i++) same = current[i] === wanted[i];
+  if (!same) gridEl.replaceChildren(...wanted);
+  visibleIds = ids;
+}
+
+function setSelectedCard(id, scroll) {
+  if (selectedCardId !== id) {
+    cardCache.get(selectedCardId)?.card.classList.remove("selected");
+    selectedCardId = id;
+  }
+  const card = cardCache.get(id)?.card;
+  if (!card) return;
+  card.classList.add("selected");
+  if (scroll) card.scrollIntoView({ block: "nearest" });
 }
 
 // Elides the middle of a long ancestor trail (keeping a few at each end) so
@@ -968,8 +1022,8 @@ function buildBrowserPanel(allNodes, focusId) {
 const CRUMB_MIN_HEAD = 2;
 const CRUMB_MIN_TAIL = 2;
 // which node's breadcrumb trail the user clicked "…" to fully expand -- reset
-// on every navigate() so each node starts collapsed; survives poll-triggered
-// render() rebuilds in the meantime since it's plain module state, not DOM.
+// on every navigate() so each node starts collapsed; survives renderDetail()
+// rebuilds of the same node since it's plain module state, not DOM.
 let expandedCrumbsFor = null;
 
 // unlike expandedCrumbsFor above, this is a standing preference ("I want the
@@ -995,7 +1049,7 @@ function renderCrumbItems(itemsWrap, items, nodeId, byId) {
       ellipsis.title = "show full trail";
       ellipsis.addEventListener("click", () => {
         expandedCrumbsFor = nodeId;
-        render();
+        renderDetail();
       });
       itemsWrap.appendChild(ellipsis);
       itemsWrap.appendChild(el("span", { class: "crumb-sep", text: "›" }));
@@ -1060,7 +1114,7 @@ function breadcrumbs(ancestors, nodeId) {
     setToggleLabel();
     collapseToggle.addEventListener("click", () => {
       setCrumbsCollapsed(!getCrumbsCollapsed());
-      render();
+      renderDetail();
     });
     bar.appendChild(collapseToggle);
     if (getCrumbsCollapsed()) {
@@ -1405,7 +1459,7 @@ function buildDialsToggle() {
   btn.textContent = getDialsCollapsed() ? "▸ mutation dials" : "▾ hide dials";
   btn.addEventListener("click", () => {
     setDialsCollapsed(!getDialsCollapsed());
-    render();
+    renderDetail();
   });
   return btn;
 }
@@ -1512,7 +1566,9 @@ function buildBreedControls(node) {
 
   const breedBtn = el("button", { class: "btn-breed", text: "Breed" });
   breedBtn.addEventListener("click", async () => {
-    if (mode === "img2img" && node.status !== "done") {
+    // current status, not the possibly-stale `node` this panel was built from
+    const live = nodesById.get(node.id) || node;
+    if (mode === "img2img" && live.status !== "done") {
       alert("img2img requires this node to have a completed render first");
       return;
     }
@@ -1537,7 +1593,7 @@ function buildBreedControls(node) {
     // navigate to one of them
     breedBtn.disabled = false;
     breedBtn.textContent = "Breed";
-    render();
+    refresh();
   });
 
   box.appendChild(buildDialsToggle());
@@ -1585,7 +1641,7 @@ function buildFreshBreedControls() {
     const nodes = await api.post("/api/root/breed", body);
     // see the identical comment in buildBreedControls' breedBtn handler --
     // server.py's breed_roots already seeds each new root's sticky field
-    navigate(nodes[0].id);
+    navigateToNew(nodes[0].id);
   });
 
   box.appendChild(buildDialsToggle());
@@ -1625,8 +1681,8 @@ async function uploadRootImage(file, spec) {
 // body-level element rather than a ::after on the target itself, since
 // .detail-form scrolls (an absolutely-positioned label inside it would sit
 // at the top of its *content*, possibly scrolled out of view). Being outside
-// the rebuilt DOM also means render() must clear it explicitly, same as the
-// hover preview -- a target removed mid-drag never gets its dragleave.
+// the rebuilt DOM also means renderDetail() must clear it explicitly, same as
+// the hover preview -- a target removed mid-drag never gets its dragleave.
 let dropHintEl = null;
 function showDropHint(target, text) {
   hideDropHint();
@@ -1680,7 +1736,7 @@ function wireSpecAreaImageDrop(target) {
   wireImageDrop(target, "Import image + its prompt", async (file) => {
     try {
       const node = await uploadRootImage(file);
-      navigate(node.id);
+      navigateToNew(node.id);
     } catch (err) {
       alert(`Import failed: ${err.message}`);
     }
@@ -1700,7 +1756,7 @@ function wireImageOnlyDrop(target) {
       // rather than fire-and-forget so it's guaranteed to land before that
       // GET, not racing it
       await api.post(`/api/nodes/${node.id}/sticky`, { render_mode: "img2img" });
-      navigate(node.id);
+      navigateToNew(node.id);
     } catch (err) {
       alert(`Import failed: ${err.message}`);
     }
@@ -1721,7 +1777,7 @@ function importRootLink() {
     link.textContent = "Importing...";
     try {
       const node = await uploadRootImage(file);
-      navigate(node.id);
+      navigateToNew(node.id);
     } catch (err) {
       alert(`Import failed: ${err.message}`);
     } finally {
@@ -2024,18 +2080,55 @@ function wireFieldPromptShortcuts(panel) {
   });
 }
 
-async function buildDetailPanel(focusId, knownModels) {
+// The image area is filled separately from the rest of the detail panel so
+// a poll can update just this (a pending node finishing, or failing)
+// without touching the form next to it.
+function fillDetailImage(imageBox, node) {
+  imageBox.replaceChildren();
+  if (node.status === "done") {
+    const focusedImg = el("img", { src: `/images/${node.image_file}`, alt: "focused" });
+    focusedImg.addEventListener("click", () => openLightbox(node.id, focusedImg.src));
+    imageBox.appendChild(focusedImg);
+  } else if (node.status === "error") {
+    const errBox = el("div", { class: "placeholder error-placeholder" });
+    errBox.appendChild(el("div", { class: "error-text", text: node.error || "(no error message)" }));
+    const retryBtn = el("button", { class: "retry-btn", text: "Retry" });
+    retryBtn.addEventListener("click", async () => {
+      retryBtn.disabled = true;
+      retryBtn.textContent = "Retrying...";
+      await api.post(`/api/nodes/${node.id}/retry`, {});
+      refresh();
+    });
+    errBox.appendChild(retryBtn);
+    imageBox.appendChild(errBox);
+  } else {
+    imageBox.appendChild(el("div", { class: "placeholder" }, [el("div", { class: "spinner" })]));
+  }
+}
+
+function ancestorsOf(id) {
+  const chain = [];
+  let cur = nodesById.get(id);
+  while (cur) {
+    chain.push(cur);
+    cur = cur.parent_id ? nodesById.get(cur.parent_id) : null;
+  }
+  return chain.reverse();
+}
+
+// Synchronous: everything comes from nodesById / knownModels / defaultSpec,
+// already loaded. Returns the panel plus the handles a poll needs to update
+// the image area in place.
+function buildDetailPanel(focusId) {
   const panel = el("div", { class: "detail-panel" });
 
   if (focusId === "new") {
     const rebuildForm = switchFormFocus("new");
-    const seedSpec = rebuildForm ? (savedFormSpecs.get("new") ?? await api.get("/api/defaults")) : formSpec;
+    const seedSpec = rebuildForm ? (savedFormSpecs.get("new") ?? defaultSpec) : formSpec;
 
     // no ancestors to show, but the "+ New"/"Import..." actions still need to
     // be reachable here -- this is exactly the screen where "Import" instead
-    // of typing from scratch is most likely wanted (this is what the "nothing
-    // happens" INBOX report turned out to be: these buttons simply weren't
-    // rendered at all on the "+ New" screen, an early-return oversight)
+    // of typing from scratch is most likely wanted
     const crumbBar = breadcrumbs([], "new");
     const crumbActions = el("div", { class: "crumb-actions" });
     crumbActions.appendChild(newRootLink());
@@ -2056,13 +2149,11 @@ async function buildDetailPanel(focusId, knownModels) {
     wireFieldPromptShortcuts(panel);
     wireImageOnlyDrop(imageBox);
     wireSpecAreaImageDrop(formEl);
-    return panel;
+    return { panel, imageBox: null, node: null };
   }
 
-  const [node, ancestors] = await Promise.all([
-    api.get(`/api/nodes/${focusId}`),
-    api.get(`/api/nodes/${focusId}/ancestors`),
-  ]);
+  const node = nodesById.get(focusId);
+  const ancestors = ancestorsOf(focusId);
 
   const crumbBar = breadcrumbs(ancestors.slice(0, -1), focusId);
   const crumbActions = el("div", { class: "crumb-actions" });
@@ -2077,25 +2168,7 @@ async function buildDetailPanel(focusId, knownModels) {
 
   const main = el("div", { class: "detail-main" });
   const imageBox = el("div", { class: "detail-image" });
-  if (node.status === "done") {
-    const focusedImg = el("img", { src: `/images/${node.image_file}`, alt: "focused" });
-    focusedImg.addEventListener("click", () => openLightbox(node.id, focusedImg.src));
-    imageBox.appendChild(focusedImg);
-  } else if (node.status === "error") {
-    const errBox = el("div", { class: "placeholder error-placeholder" });
-    errBox.appendChild(el("div", { class: "error-text", text: node.error || "(no error message)" }));
-    const retryBtn = el("button", { class: "retry-btn", text: "Retry" });
-    retryBtn.addEventListener("click", async () => {
-      retryBtn.disabled = true;
-      retryBtn.textContent = "Retrying...";
-      await api.post(`/api/nodes/${node.id}/retry`, {});
-      render();
-    });
-    errBox.appendChild(retryBtn);
-    imageBox.appendChild(errBox);
-  } else {
-    imageBox.appendChild(el("div", { class: "placeholder" }, [el("div", { class: "spinner" })]));
-  }
+  fillDetailImage(imageBox, node);
   main.appendChild(imageBox);
 
   const rebuildForm = switchFormFocus(
@@ -2114,157 +2187,201 @@ async function buildDetailPanel(focusId, knownModels) {
   wireImageOnlyDrop(imageBox);
   wireSpecAreaImageDrop(formEl);
 
-  return panel;
+  return { panel, imageBox, node };
 }
 
-// true while focus is anywhere a poll-triggered rebuild would yank it out
-// from under the user -- the detail form fields, but also the browser
-// panel's filter inputs (same failure mode, see the render() gotcha below)
-function isEditingUI() {
-  const active = document.activeElement;
-  return !!(active && active.closest && (active.closest(".detail-panel") || active.closest(".browser-panel")));
+// ---- Rendering model ----
+//
+// Studio used to have one render() that refetched everything and rebuilt
+// the entire page with root.replaceChildren(): on every click, every arrow
+// key, and every 1.5s poll tick while anything was generating. That design
+// is why arrow keys were slow (each press rebuilt thousands of thumbnail
+// cards and waited on five API calls) and why the prompt box kept losing
+// focus (any poll could replace the textarea under you; the guards that
+// tried to skip "unsafe" ticks were inherently racy).
+//
+// Now each part of the page has one owner and is only touched when its own
+// data changes:
+//   - the page shell and browser panel (header, filters, grid container)
+//     are built once, in init(), and never rebuilt
+//   - the grid is synced incrementally by syncGrid() (cards reused by id)
+//   - the detail panel (crumbs, image, form, breed controls) is rebuilt
+//     only by renderDetail(): on navigation and after the user's own
+//     actions -- never by a poll
+//   - a poll (pollTick) only refreshes data, re-syncs the grid and corpus
+//     panel, and swaps the focused node's image area if its status changed
+//
+// So a poll can't steal focus from the form: it never touches the form.
+// Don't add code that rebuilds the detail panel from a poll.
+
+let allNodes = [];
+let nodesById = new Map();
+let descendantCounts = new Map();
+let knownModels = [];
+let defaultSpec = null;
+let detailHost = null;
+let detailState = null; // { focusId, panel, imageBox, sig } of the panel on screen
+
+function applyNodes(nodes) {
+  allNodes = nodes;
+  nodesById = new Map(nodes.map((n) => [n.id, n]));
+  descendantCounts = computeDescendantCounts(nodes);
+  // dial edits whose debounced write hasn't landed yet win over what the
+  // server just sent (see postStickyDebounced)
+  for (const { nodeId, field, value } of unsavedSticky.values()) {
+    const n = nodesById.get(nodeId);
+    if (n) n.sticky = { ...(n.sticky || {}), [field]: value };
+  }
 }
 
-async function render(isPoll = false) {
-  if (isDraggingSplitter) {
-    // never rebuild mid-drag, regardless of why render() was called -- retry
-    // shortly rather than on the full poll cadence, since drags are brief
-    setTimeout(() => render(isPoll), 100);
-    return;
-  }
-  if (isPoll && isEditingUI()) {
-    // a poll tick fired while the user has an active edit in the form --
-    // rebuilding the DOM now would yank focus out from under them (this is
-    // what made the prompt box "keep losing focus" while anything was
-    // pending). Just check back again shortly instead of rendering now.
-    pollTimer = setTimeout(() => render(true), 1500);
-    return;
-  }
-  if (isPoll && hoverEl) {
-    // same gotcha again, this time for the breadcrumb hover-preview panel:
-    // rebuilding destroys the hovered element (crumbEl), and a *removed*
-    // element never gets a mouseleave -- so hideHoverPreview (bound to that
-    // listener) never fires, and the panel (a separate document.body node)
-    // is orphaned, stuck showing stale content until something else happens
-    // to touch it. Defer instead, same as the isEditingUI case above.
-    pollTimer = setTimeout(() => render(true), 1500);
-    return;
-  }
+// the URL's node if it exists, else the newest node, else the "+ New" screen
+function currentFocusId() {
+  const id = currentNodeId();
+  if (id === "new") return "new";
+  if (id && nodesById.has(id)) return id;
+  return allNodes.length ? allNodes[0].id : "new";
+}
 
-  stopPolling();
-  // belt-and-suspenders for the same issue: any render that *does* proceed
-  // (this one, or a non-poll one e.g. from clicking the very thumb being
-  // hovered to navigate to it) is about to tear down whatever DOM the hover
-  // panel's anchor lived in, so clear it explicitly rather than leaving it
-  // orphaned -- don't rely solely on deferral above to prevent staleness.
+function detailSig(node) {
+  return node ? `${node.status}|${node.image_file || ""}|${node.error || ""}` : "";
+}
+
+// Rebuilds the detail panel for the current focus. Preserves detail-panel
+// scroll and resized textarea heights when it's the same node re-rendering.
+function renderDetail() {
+  const focusId = currentFocusId();
   hideHoverPreview();
-  // root.replaceChildren below rebuilds .browser-panel from scratch, which
-  // resets scroll position to 0 as a side effect regardless of whether we
-  // explicitly scroll anywhere -- same render() gotcha as the focus-loss
-  // bug, just for scroll instead. Capture it now, restore it below.
-  const prevScrollTop = document.querySelector(".browser-panel")?.scrollTop ?? 0;
-  // same gotcha again, this time for the detail panel -- a poll tick firing
-  // while the user has scrolled down (e.g. reaching for the Breed button on
-  // a tall form) was snapping them straight back to the top, mid-scroll.
-  // Only restore this when it's the same node re-rendering, though --
-  // switching to a different node should still start scrolled to the top.
-  const prevDetailScrollTop = document.querySelector(".detail-panel")?.scrollTop ?? 0;
-  // same DOM-rebuild gotcha, this time for a manually-resized prompt textarea:
-  // its height lives only in an inline style the browser sets on drag, so a
-  // rebuild silently drops it back to the CSS default. Carry it over by hand.
-  const prevPromptHeight = document.querySelector(".field-prompt-main")?.style.height || null;
-  const prevNegHeight = document.querySelector(".field-prompt-neg")?.style.height || null;
-  const [allNodes, knownModels, corpusSummaryResult] = await Promise.all([
-    api.get("/api/nodes"),
-    api.get("/api/models"),
-    api.get("/api/corpus/summary"),
-  ]);
-  corpusSummary = corpusSummaryResult;
-  let focusId = currentNodeId();
-  if (focusId !== "new" && (!focusId || !allNodes.some((n) => n.id === focusId))) {
-    focusId = allNodes.length ? allNodes[0].id : "new";
-  }
-  if (focusId !== "new") {
-    // pending means there's nothing to look at yet -- don't mark "read"
-    // until the generation actually finishes (or fails)
-    const focusedNode = allNodes.find((n) => n.id === focusId);
-    if (focusedNode && focusedNode.status !== "pending") markNodeViewed(focusId);
-  }
-
-  const wrap = el("div", { class: "studio" });
-  const browserPanel = buildBrowserPanel(allNodes, focusId);
-  browserPanel.style.width = `${getBrowserWidth()}px`;
-  wrap.appendChild(browserPanel);
-  wrap.appendChild(buildSplitter(browserPanel));
-  wrap.appendChild(await buildDetailPanel(focusId, knownModels));
-
-  // Re-check the poll guards *now*, right before the swap, not just at the
-  // top of render(): the API round-trips above take real time, and a click
-  // into the prompt box landing in that window passed the early check (no
-  // focus yet) but then got wiped out by the replaceChildren below a split
-  // second later -- the "loses focus right after I click in, unless I start
-  // typing instantly" bug. Nothing above has touched the live DOM yet, so
-  // discarding this build and checking back later is safe.
-  if (isPoll && (isEditingUI() || hoverEl || isDraggingSplitter)) {
-    pollTimer = setTimeout(() => render(true), 1500);
-    return;
-  }
-
   hideDropHint();
-  root.replaceChildren(wrap);
+  const old = detailState;
+  const sameNode = focusId === lastDetailFocusId;
+  const prevScrollTop = old ? old.panel.scrollTop : 0;
+  const prevPromptHeight = old?.panel.querySelector(".field-prompt-main")?.style.height || null;
+  const prevNegHeight = old?.panel.querySelector(".field-prompt-neg")?.style.height || null;
+
+  const built = buildDetailPanel(focusId);
+  detailHost.replaceChildren(built.panel);
+  detailState = { focusId, panel: built.panel, imageBox: built.imageBox, sig: detailSig(built.node) };
+
   if (prevPromptHeight) {
-    const promptEl = wrap.querySelector(".field-prompt-main");
+    const promptEl = built.panel.querySelector(".field-prompt-main");
     if (promptEl) promptEl.style.height = prevPromptHeight;
   }
   if (prevNegHeight) {
-    const negEl = wrap.querySelector(".field-prompt-neg");
+    const negEl = built.panel.querySelector(".field-prompt-neg");
     if (negEl) negEl.style.height = prevNegHeight;
   }
-
-  const detailPanel = wrap.querySelector(".detail-panel");
-  if (detailPanel) {
-    detailPanel.scrollTop = focusId === lastDetailFocusId ? prevDetailScrollTop : 0;
-  }
+  built.panel.scrollTop = sameNode ? prevScrollTop : 0;
   lastDetailFocusId = focusId;
 
-  // only scroll the selection into view when arrow-key navigation asked for
-  // it (see the keydown handler below) -- doing this on every render was too
-  // aggressive: a poll tick firing every 1.5s while something's generating
-  // kept snapping the grid back if you'd scrolled elsewhere to look around.
-  // Otherwise, restore wherever the user had actually scrolled to.
-  if (scrollSelectedIntoView) {
-    scrollSelectedIntoView = false;
-    const selectedCard = browserPanel.querySelector(".thumb-card.selected");
-    if (selectedCard) selectedCard.scrollIntoView({ block: "nearest" });
-  } else {
-    browserPanel.scrollTop = prevScrollTop;
-  }
+  // pending means there's nothing to look at yet -- don't mark "read"
+  // until the generation actually finishes (or fails)
+  if (built.node && built.node.status !== "pending") markNodeViewed(focusId);
+}
 
-  // single poll-scheduling site, on purpose -- corpus scanning used to
-  // schedule its own independent setTimeout(() => render(true), 2000) from
-  // inside buildCorpusPanel, called on every render including the ones
-  // *this* check already schedules. Nothing tracked or cancelled that
-  // second timer, so it could compound: any render while a scan was still
-  // running spawned another one, each of which (being a full render) could
-  // spawn yet another -- an untracked, self-multiplying chain of full page
-  // rebuilds + 3 API calls each, which is exactly what a page-freezing
-  // request storm looks like. Folding it in here means there's exactly one
-  // timer, tracked in pollTimer, cleared by stopPolling() like every other
-  // poll-driven render.
+// Poll-safe: only swaps the focused node's image area, and only if what it
+// shows actually changed. Never touches the form or breed controls.
+function updateDetailImage() {
+  const d = detailState;
+  if (!d || !d.imageBox) return;
+  const node = nodesById.get(d.focusId);
+  if (!node) return;
+  const sig = detailSig(node);
+  if (sig === d.sig) return;
+  d.sig = sig;
+  fillDetailImage(d.imageBox, node);
+  if (node.status !== "pending") markNodeViewed(node.id);
+}
+
+// selection changed (click, arrow key, back/forward): no network
+function showFocus({ scroll = false } = {}) {
+  setSelectedCard(currentFocusId(), scroll);
+  renderDetail();
+}
+
+// for a node the server just created (breed from "+ New", import, drop):
+// it isn't in nodesById yet, so fetch first, then select it
+async function navigateToNew(id) {
+  history.pushState({}, "", `?n=${id}`);
+  expandedCrumbsFor = null;
+  await refresh({ scroll: true });
+}
+
+let fetchSeq = 0;
+async function fetchState({ includeModels }) {
+  const seq = ++fetchSeq;
+  const [nodes, summary, models] = await Promise.all([
+    api.get("/api/nodes"),
+    api.get("/api/corpus/summary"),
+    includeModels ? api.get("/api/models") : Promise.resolve(null),
+  ]);
+  // an older request finishing after a newer one must not overwrite it
+  if (seq !== fetchSeq) return false;
+  applyNodes(nodes);
+  corpusSummary = summary;
+  if (models) knownModels = models;
+  return true;
+}
+
+// After the user's own actions (breed, delete, retry, import): refetch,
+// re-sync the grid, and rebuild the detail panel.
+async function refresh({ scroll = false } = {}) {
+  stopPolling();
+  if (!(await fetchState({ includeModels: true }))) return;
+  syncGrid();
+  fillCorpusPanel(corpusPanelEl);
+  setSelectedCard(currentFocusId(), scroll);
+  renderDetail();
+  schedulePoll();
+}
+
+async function pollTick() {
+  pollTimer = null;
+  if (!(await fetchState({ includeModels: false }))) return;
+  syncGrid();
+  fillCorpusPanel(corpusPanelEl);
+  setSelectedCard(currentFocusId(), false);
+  updateDetailImage();
+  schedulePoll();
+}
+
+function schedulePoll() {
   if (expectScanSoon && (corpusSummary?.scanning || Date.now() - expectScanSoonSince > EXPECT_SCAN_TIMEOUT_MS)) {
-    // either the scan we were waiting for actually started showing up in
-    // polled state, or it's been long enough that it must have already
-    // finished (or failed) without us ever catching it in-flight -- either
-    // way, stop treating this as "might start any moment"
+    // either the scan we were waiting for showed up in polled state, or
+    // it's been long enough that it must have finished (or failed) without
+    // us ever catching it in-flight -- stop treating it as imminent
     expectScanSoon = false;
   }
-  if (
-    allNodes.some((n) => n.status === "pending") ||
-    (corpusSummary && corpusSummary.scanning) ||
-    expectScanSoon
-  ) {
-    pollTimer = setTimeout(() => render(true), 1500);
+  stopPolling();
+  if (allNodes.some((n) => n.status === "pending") || corpusSummary?.scanning || expectScanSoon) {
+    pollTimer = setTimeout(pollTick, 1500);
   }
 }
 
-render();
+async function init() {
+  const [, defaults] = await Promise.all([
+    fetchState({ includeModels: true }),
+    api.get("/api/defaults"),
+  ]);
+  defaultSpec = defaults;
+
+  const wrap = el("div", { class: "studio" });
+  const browserPanel = buildBrowserPanel();
+  browserPanel.style.width = `${getBrowserWidth()}px`;
+  wrap.appendChild(browserPanel);
+  wrap.appendChild(buildSplitter(browserPanel));
+  detailHost = el("div", { class: "detail-host" });
+  wrap.appendChild(detailHost);
+  root.replaceChildren(wrap);
+
+  // pin the fallback focus into the URL: otherwise "no ?n" means "newest
+  // node", and breeding (which creates newer nodes) would silently move
+  // the detail panel to one of the new children
+  if (currentNodeId() !== currentFocusId()) history.replaceState({}, "", `?n=${currentFocusId()}`);
+
+  syncGrid();
+  setSelectedCard(currentFocusId(), true);
+  renderDetail();
+  schedulePoll();
+}
+
+init();

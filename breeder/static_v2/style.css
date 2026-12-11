@@ -53,6 +53,12 @@ button:disabled { opacity: 0.5; cursor: default; }
   align-items: stretch;
 }
 
+/* stable mount point for the detail panel (rebuilt on navigation, see
+   renderDetail in app.js) -- transparent to the .studio flex layout */
+.detail-host {
+  display: contents;
+}
+
 .browser-panel {
   flex-shrink: 0;
   overflow-y: auto;
