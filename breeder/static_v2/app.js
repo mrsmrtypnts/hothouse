@@ -2197,6 +2197,20 @@ async function render(isPoll = false) {
   wrap.appendChild(browserPanel);
   wrap.appendChild(buildSplitter(browserPanel));
   wrap.appendChild(await buildDetailPanel(focusId, knownModels));
+
+  // Re-check the poll guards *now*, right before the swap, not just at the
+  // top of render(): the API round-trips above take real time, and a click
+  // into the prompt box landing in that window passed the early check (no
+  // focus yet) but then got wiped out by the replaceChildren below a split
+  // second later -- the "loses focus right after I click in, unless I start
+  // typing instantly" bug. Nothing above has touched the live DOM yet, so
+  // discarding this build and checking back later is safe.
+  if (isPoll && (isEditingUI() || hoverEl || isDraggingSplitter)) {
+    pollTimer = setTimeout(() => render(true), 1500);
+    return;
+  }
+
+  hideDropHint();
   root.replaceChildren(wrap);
   if (prevPromptHeight) {
     const promptEl = wrap.querySelector(".field-prompt-main");
