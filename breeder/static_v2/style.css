@@ -581,6 +581,22 @@ button:disabled { opacity: 0.5; cursor: default; }
   padding-top: 40px;
 }
 
+/* what a file drop onto the highlighted area will do -- see showDropHint */
+.drop-hint {
+  position: fixed;
+  z-index: 950;
+  transform: translateX(-50%);
+  background: var(--accent);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 999px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 .hover-preview {
   position: fixed;
   z-index: 900;

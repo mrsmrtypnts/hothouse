@@ -1619,25 +1619,55 @@ async function uploadRootImage(file, spec) {
   return res.json();
 }
 
+// Floating label saying what a drop onto the highlighted area will do -- the
+// two drop targets do quite different things (image only vs image + its
+// prompt), and the highlight ring alone didn't say which. A position:fixed
+// body-level element rather than a ::after on the target itself, since
+// .detail-form scrolls (an absolutely-positioned label inside it would sit
+// at the top of its *content*, possibly scrolled out of view). Being outside
+// the rebuilt DOM also means render() must clear it explicitly, same as the
+// hover preview -- a target removed mid-drag never gets its dragleave.
+let dropHintEl = null;
+function showDropHint(target, text) {
+  hideDropHint();
+  const rect = target.getBoundingClientRect();
+  dropHintEl = el("div", { class: "drop-hint", text });
+  dropHintEl.style.left = `${rect.left + rect.width / 2}px`;
+  dropHintEl.style.top = `${rect.top + 16}px`;
+  document.body.appendChild(dropHintEl);
+}
+function hideDropHint() {
+  if (dropHintEl) {
+    dropHintEl.remove();
+    dropHintEl = null;
+  }
+}
+
 // shared by both drop targets below -- highlights `target` while a file is
-// dragged over it, and hands the dropped file to `onDrop` (only the first
-// file if several are dropped)
-function wireImageDrop(target, onDrop) {
+// dragged over it, with `hint` describing what a drop there will do, and
+// hands the dropped file to `onDrop` (only the first file if several are
+// dropped)
+function wireImageDrop(target, hint, onDrop) {
   let dragDepth = 0;
   target.addEventListener("dragenter", (e) => {
     e.preventDefault();
     dragDepth++;
+    if (dragDepth === 1) showDropHint(target, hint);
     target.classList.add("drop-target-active");
   });
   target.addEventListener("dragover", (e) => e.preventDefault());
   target.addEventListener("dragleave", () => {
     dragDepth = Math.max(0, dragDepth - 1);
-    if (dragDepth === 0) target.classList.remove("drop-target-active");
+    if (dragDepth === 0) {
+      target.classList.remove("drop-target-active");
+      hideDropHint();
+    }
   });
   target.addEventListener("drop", async (e) => {
     e.preventDefault();
     dragDepth = 0;
     target.classList.remove("drop-target-active");
+    hideDropHint();
     const file = e.dataTransfer.files && e.dataTransfer.files[0];
     if (!file) return;
     await onDrop(file);
@@ -1647,7 +1677,7 @@ function wireImageDrop(target, onDrop) {
 // dropped onto the spec/form area: full import, same as the "Import..."
 // button -- both the image and its spec come from the dropped file
 function wireSpecAreaImageDrop(target) {
-  wireImageDrop(target, async (file) => {
+  wireImageDrop(target, "Import image + its prompt", async (file) => {
     try {
       const node = await uploadRootImage(file);
       navigate(node.id);
@@ -1661,7 +1691,7 @@ function wireSpecAreaImageDrop(target) {
 // is kept as-is -- geared towards then breeding img2img off the dropped
 // image, so default the mode toggle to img2img ahead of that
 function wireImageOnlyDrop(target) {
-  wireImageDrop(target, async (file) => {
+  wireImageDrop(target, "Use image only (keep current prompt)", async (file) => {
     try {
       const node = await uploadRootImage(file, formSpec);
       // pre-seed this specific new node's sticky mode server-side (rather
