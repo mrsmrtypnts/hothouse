@@ -496,8 +496,7 @@ function moveLightbox(delta) {
   const card = cards[idx];
   const content = lightboxEl.querySelector(".img-lightbox-content");
   content.replaceChildren();
-  const img = card.querySelector("img");
-  content.appendChild(img ? el("img", { src: img.src, alt: "full size" }) : lightboxPlaceholder(card.dataset.status));
+  content.appendChild(card.dataset.full ? el("img", { src: card.dataset.full, alt: "full size" }) : lightboxPlaceholder(card.dataset.status));
 }
 
 // handles both directions of the lightbox's Enter shortcut in one listener
@@ -705,6 +704,10 @@ function wireNavClick(el, id) {
   });
 }
 
+function thumbUrl(imageFile) {
+  return `/thumbs/${encodeURIComponent(imageFile)}`;
+}
+
 function thumbCard(node, selected) {
   const card = el("a", { class: `thumb-card${selected ? " selected" : ""}`, href: `?n=${node.id}`, "data-status": node.status });
 
@@ -724,7 +727,11 @@ function thumbCard(node, selected) {
   }
 
   if (node.status === "done") {
-    const img = el("img", { src: `/images/${node.image_file}`, alt: node.spec.prompt || node.id });
+    // small server-side thumbnail, loaded only once scrolled near view --
+    // see server.get_thumb for why not the full-size image. The full-size
+    // URL rides along in data-full for the lightbox's arrow-key flipping.
+    const img = el("img", { src: thumbUrl(node.image_file), alt: node.spec.prompt || node.id, loading: "lazy", decoding: "async" });
+    card.dataset.full = `/images/${node.image_file}`;
     card.appendChild(img);
   } else if (node.status === "error") {
     card.appendChild(el("div", { class: "thumb-status thumb-error", text: "failed" }));
@@ -997,7 +1004,7 @@ function renderCrumbItems(itemsWrap, items, nodeId, byId) {
     const caption = a.label || "original";
     let crumbEl;
     if (a.status === "done") {
-      crumbEl = el("img", { class: "crumb-thumb", src: `/images/${a.image_file}`, alt: caption });
+      crumbEl = el("img", { class: "crumb-thumb", src: thumbUrl(a.image_file), alt: caption, decoding: "async" });
     } else {
       crumbEl = el("span", { class: "crumb-pending", text: a.status === "error" ? "✗" : "…" });
     }

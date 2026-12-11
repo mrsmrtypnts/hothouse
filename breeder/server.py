@@ -11,7 +11,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, PngImagePlugin
 from pydantic import BaseModel
@@ -506,9 +507,9 @@ async def delete_node(node_id: str):
     removed = await store.delete_subtree(node_id)
     for n in removed:
         if n["image_file"]:
-            f = config.IMAGE_DIR / n["image_file"]
-            if f.exists():
-                f.unlink()
+            for f in (config.IMAGE_DIR / n["image_file"], config.THUMB_DIR / f"{n['image_file']}.jpg"):
+                if f.exists():
+                    f.unlink()
     return {"deleted": [n["id"] for n in removed]}
 
 
@@ -625,6 +626,48 @@ async def recover_orphaned_renders() -> None:
     # connections until every interrupted node finished resolving
     for node in store.pending():
         asyncio.create_task(_resume_interrupted_node(node))
+
+
+# Downscaled thumbnail size: Studio's grid cells are object-fit:cover squares
+# ~110-160 CSS px wide, so the *short* side needs to be ~320px for a sharp
+# 2x/retina render -- a 512px bounding box gives 341px on a 2:3 image.
+THUMB_BOX = 512
+
+
+def _make_thumb(src: Path, dest: Path) -> None:
+    im = Image.open(src)
+    im.thumbnail((THUMB_BOX, THUMB_BOX), Image.LANCZOS)
+    tmp = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.tmp")
+    im.convert("RGB").save(tmp, format="JPEG", quality=82)
+    os.replace(tmp, dest)  # atomic, so a concurrent request never sees a half-written file
+
+
+@app.get("/thumbs/{filename}")
+async def get_thumb(filename: str, request: Request):
+    """Small JPEG version of /images/{filename}, for Studio's thumbnail grid
+    and breadcrumbs. Showing the full-size images there (as it used to) made
+    a long session's memory use balloon: every thumbnail held a whole
+    decoded 800x1200 image, ~4MB each. Generated on first request and cached
+    in THUMB_DIR. Regenerated if the source is newer, since an imported
+    image keeps its own filename and could overwrite an earlier one."""
+    if Path(filename).name != filename or filename.startswith("."):
+        raise HTTPException(404)
+    src = config.IMAGE_DIR / filename
+    if not src.is_file():
+        raise HTTPException(404)
+    dest = config.THUMB_DIR / f"{filename}.jpg"
+    if not dest.exists() or dest.stat().st_mtime < src.stat().st_mtime:
+        await asyncio.to_thread(_make_thumb, src, dest)
+    # no-cache = revalidate (a cheap 304 via the ETag) rather than never
+    # cache: same overwrite-on-reimport reason as the mtime check above.
+    # The 304 is handled here by hand -- this Starlette's FileResponse sends
+    # an ETag but never answers If-None-Match with a 304 itself.
+    st = dest.stat()
+    etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+    headers = {"Cache-Control": "no-cache", "ETag": etag}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return FileResponse(dest, media_type="image/jpeg", headers=headers)
 
 
 app.mount("/images", StaticFiles(directory=str(config.IMAGE_DIR)), name="images")

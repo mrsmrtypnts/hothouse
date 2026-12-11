@@ -26,8 +26,11 @@ CORPUS_RESCAN_HOURS = float(os.environ.get("BREEDER_CORPUS_RESCAN_HOURS", "3"))
 _default_data_dir = Path.home() / ".local" / "share" / "breeder"
 DATA_DIR = Path(os.environ.get("BREEDER_DATA_DIR", _default_data_dir)).expanduser()
 IMAGE_DIR = DATA_DIR / "images"
+# derived cache, safe to delete -- regenerated on demand by server.get_thumb
+THUMB_DIR = DATA_DIR / "thumbs"
 TREE_PATH = DATA_DIR / "tree.json"
 CORPUS_PATH = DATA_DIR / "corpus.json"
 LORA_HEALTH_PATH = DATA_DIR / "lora_health.json"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+THUMB_DIR.mkdir(parents=True, exist_ok=True)
