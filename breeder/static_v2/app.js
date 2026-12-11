@@ -1,5 +1,10 @@
 const root = document.getElementById("app");
 
+// Shown in the Studio header so you can tell which build the browser is
+// actually running. Bump on every change under static_v2/ (see CLAUDE.md):
+// date of the change, plus a counter for multiple versions the same day.
+const STUDIO_VERSION = "2026.12.11.2";
+
 const api = {
   get: (path) => fetch(path).then((r) => r.json()),
   post: (path, body) =>
@@ -115,7 +120,10 @@ document.addEventListener("keydown", (e) => {
   nextIdx = Math.max(0, Math.min(visibleIds.length - 1, nextIdx));
 
   e.preventDefault();
-  if (nextIdx !== idx) navigate(visibleIds[nextIdx], { scroll: true });
+  if (nextIdx !== idx) {
+    navTiming = { t0: performance.now(), id: visibleIds[nextIdx], move: null, image: null };
+    navigate(visibleIds[nextIdx], { scroll: true });
+  }
 });
 
 // document-wide, not scoped to the detail panel, so it works regardless of
@@ -524,7 +532,7 @@ document.addEventListener("keydown", (e) => {
   const focusedImg = document.querySelector(".detail-image img");
   if (!focusedImg) return; // nothing to show -- pending/error node, or nothing selected
   e.preventDefault();
-  openLightbox(currentNodeId(), focusedImg.src);
+  openLightbox(currentNodeId(), focusedImg.dataset.full || focusedImg.src);
 });
 
 let hoverEl = null;
@@ -879,6 +887,14 @@ function buildBrowserPanel() {
   const titleGroup = el("div", { class: "browser-title" });
   titleGroup.innerHTML = LOGO_SVG_MARKUP;
   titleGroup.appendChild(el("h2", { text: "Breeder Studio" }));
+  versionEl = el("span", { class: "studio-version" });
+  versionEl.title = "Studio version. Click to show/hide arrow-key timing.";
+  versionEl.addEventListener("click", () => {
+    localStorage.setItem("breederV2ShowTiming", showTiming() ? "0" : "1");
+    updateVersionLabel();
+  });
+  titleGroup.appendChild(versionEl);
+  updateVersionLabel();
   headerRow.appendChild(titleGroup);
   const corpusToggle = el("button", { type: "button", class: "corpus-toggle-btn", text: "corpus" });
   headerRow.appendChild(corpusToggle);
@@ -2086,9 +2102,28 @@ function wireFieldPromptShortcuts(panel) {
 function fillDetailImage(imageBox, node) {
   imageBox.replaceChildren();
   if (node.status === "done") {
-    const focusedImg = el("img", { src: `/images/${node.image_file}`, alt: "focused" });
-    focusedImg.addEventListener("click", () => openLightbox(node.id, focusedImg.src));
+    // The grid has already loaded this node's thumbnail, so show it at once
+    // (sized to where the full image will sit), then swap in the full-size
+    // image once it has downloaded and decoded. Before this the panel sat
+    // empty for however long a multi-MB PNG took to arrive.
+    const fullUrl = `/images/${node.image_file}`;
+    const focusedImg = el("img", { src: thumbUrl(node.image_file), alt: "focused" });
+    focusedImg.dataset.full = fullUrl;
+    focusedImg.addEventListener("click", () => openLightbox(node.id, fullUrl));
     imageBox.appendChild(focusedImg);
+    sizeLikeFullImage(focusedImg, imageBox, node);
+    const full = new Image();
+    full.src = fullUrl;
+    full.decode().catch(() => {}).then(() => {
+      if (!focusedImg.isConnected) return; // navigated away meanwhile
+      focusedImg.src = fullUrl;
+      focusedImg.style.width = "";
+      focusedImg.style.height = "";
+      if (navTiming && navTiming.id === node.id && navTiming.image === null) {
+        navTiming.image = performance.now() - navTiming.t0;
+        updateVersionLabel();
+      }
+    });
   } else if (node.status === "error") {
     const errBox = el("div", { class: "placeholder error-placeholder" });
     errBox.appendChild(el("div", { class: "error-text", text: node.error || "(no error message)" }));
@@ -2104,6 +2139,20 @@ function fillDetailImage(imageBox, node) {
   } else {
     imageBox.appendChild(el("div", { class: "placeholder" }, [el("div", { class: "spinner" })]));
   }
+}
+
+// Gives the thumbnail placeholder the size the full image will have, so
+// the swap doesn't make it jump. Mirrors the CSS rule for .detail-image img
+// (fit inside the box, never upscale past natural size), using the spec's
+// width/height as the full image's natural size.
+function sizeLikeFullImage(img, box, node) {
+  const w = node.spec.width, h = node.spec.height;
+  if (!w || !h) return;
+  const boxW = box.clientWidth, boxH = box.clientHeight;
+  if (!boxW || !boxH) return;
+  const scale = Math.min(1, boxW / w, boxH / h);
+  img.style.width = `${Math.floor(w * scale)}px`;
+  img.style.height = `${Math.floor(h * scale)}px`;
 }
 
 function ancestorsOf(id) {
@@ -2249,6 +2298,10 @@ function detailSig(node) {
 // Rebuilds the detail panel for the current focus. Preserves detail-panel
 // scroll and resized textarea heights when it's the same node re-rendering.
 function renderDetail() {
+  if (detailFrame !== null) {
+    cancelAnimationFrame(detailFrame);
+    detailFrame = null;
+  }
   const focusId = currentFocusId();
   hideHoverPreview();
   hideDropHint();
@@ -2260,6 +2313,10 @@ function renderDetail() {
 
   const built = buildDetailPanel(focusId);
   detailHost.replaceChildren(built.panel);
+  const placeholder = built.imageBox?.querySelector("img");
+  if (placeholder && placeholder.dataset.full && placeholder.src.includes("/thumbs/")) {
+    sizeLikeFullImage(placeholder, built.imageBox, built.node);
+  }
   detailState = { focusId, panel: built.panel, imageBox: built.imageBox, sig: detailSig(built.node) };
 
   if (prevPromptHeight) {
@@ -2292,10 +2349,41 @@ function updateDetailImage() {
   if (node.status !== "pending") markNodeViewed(node.id);
 }
 
-// selection changed (click, arrow key, back/forward): no network
+// selection changed (click, arrow key, back/forward): no network. The
+// highlight moves immediately; the detail panel is rebuilt on the next
+// animation frame, so a held-down arrow key (auto-repeat) rebuilds it at
+// most once per frame and only starts loading the image you stop on.
+let detailFrame = null;
 function showFocus({ scroll = false } = {}) {
   setSelectedCard(currentFocusId(), scroll);
-  renderDetail();
+  if (detailFrame === null) {
+    detailFrame = requestAnimationFrame(() => {
+      detailFrame = null;
+      renderDetail();
+      if (navTiming && navTiming.move === null) {
+        navTiming.move = performance.now() - navTiming.t0;
+        updateVersionLabel();
+      }
+    });
+  }
+}
+
+// ---- version label + optional arrow-key timing readout ----
+let versionEl = null;
+let navTiming = null; // { t0, id, move, image } for the latest arrow-key press
+
+function showTiming() {
+  return localStorage.getItem("breederV2ShowTiming") === "1";
+}
+
+function updateVersionLabel() {
+  if (!versionEl) return;
+  let text = `v${STUDIO_VERSION}`;
+  if (showTiming()) {
+    const fmt = (v) => (v === null || v === undefined ? "…" : `${Math.round(v)} ms`);
+    text += navTiming ? ` · move ${fmt(navTiming.move)} · image ${fmt(navTiming.image)}` : " · press an arrow key";
+  }
+  versionEl.textContent = text;
 }
 
 // for a node the server just created (breed from "+ New", import, drop):

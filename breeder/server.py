@@ -673,5 +673,19 @@ async def get_thumb(filename: str, request: Request):
 app.mount("/images", StaticFiles(directory=str(config.IMAGE_DIR)), name="images")
 # must be mounted before the catch-all "/" below -- Starlette matches mounts in
 # registration order by prefix, so "/" registered first would swallow /classic/* too
-app.mount("/classic", StaticFiles(directory=str(Path(__file__).parent / "static"), html=True), name="static")
-app.mount("/", StaticFiles(directory=str(Path(__file__).parent / "static_v2"), html=True), name="static_v2")
+class _UIStaticFiles(StaticFiles):
+    """The UI's own files (index.html, app.js, style.css), served with
+    Cache-Control: no-cache. Without it, browsers were free to keep using a
+    cached app.js after an update (heuristic caching from Last-Modified), so
+    a deployed fix could silently not be running. no-cache still allows
+    caching, but makes the browser revalidate each load (a cheap 304 when
+    nothing changed)."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+app.mount("/classic", _UIStaticFiles(directory=str(Path(__file__).parent / "static"), html=True), name="static")
+app.mount("/", _UIStaticFiles(directory=str(Path(__file__).parent / "static_v2"), html=True), name="static_v2")

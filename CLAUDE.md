@@ -80,6 +80,8 @@ Only changes to `breeder/*.py` (`server.py`, `config.py`, `store.py`, `mutate.py
 
 Keep it that way: never rebuild the detail panel or browser panel from a poll, and don't reintroduce a whole-page rebuild.
 
+**Studio version:** any change under `breeder/static_v2/` must bump `STUDIO_VERSION` at the top of `app.js`, in the same commit. The format is `YYYY.MM.DD.N`: the date of the change, plus a counter for several versions on one day. It's shown next to the Studio title so the user can confirm which build their browser is running. Clicking it toggles an arrow-key timing readout ("move" = highlight + detail panel, "image" = full-size image shown).
+
 # breeder/INBOX.md
 
 A running backlog of end-user feedback (fixes, improvements) for breeder, appended to by hand from real usage of the app. Treat `## Pending` items as a queue to triage, not free-form notes to edit. When processing an item: implement it if it's straightforward, then move its line to `## Done` with a short note of what changed. Leave ambiguous or oversized items in `## Pending` with a one-line comment explaining what's blocking it, rather than guessing. If an item is deliberately decided against (not ambiguous, just not worth doing), move it to `## Won't fix` with a short note of the reasoning — that's a different resolution than `## Done`, which implies something actually changed. Commit any resulting fixes locally — never push as part of this processing; pushing still requires the explicit confirmation described above.

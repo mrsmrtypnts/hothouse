@@ -77,6 +77,16 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 .browser-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 16px; }
 .browser-header h2 { margin: 0; }
+.studio-version {
+  font-size: 11px;
+  color: var(--text-faint);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  align-self: flex-end;
+  margin-bottom: 3px;
+}
+.studio-version:hover { color: var(--text-dim); }
 .browser-title { display: flex; align-items: center; gap: 10px; }
 .studio-logo { width: 29px; height: 29px; flex-shrink: 0; position: relative; top: 1px; }
 .corpus-toggle-btn { font-size: 12px; padding: 4px 10px; }
