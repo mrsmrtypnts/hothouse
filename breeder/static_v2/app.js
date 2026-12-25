@@ -3,7 +3,7 @@ const root = document.getElementById("app");
 // Shown in the Studio header so you can tell which build the browser is
 // actually running. Bump on every change under static_v2/ (see CLAUDE.md):
 // date of the change, plus a counter for multiple versions the same day.
-const STUDIO_VERSION = "2026.12.11.2";
+const STUDIO_VERSION = "2026.12.24.1";
 
 const api = {
   get: (path) => fetch(path).then((r) => r.json()),
@@ -482,13 +482,15 @@ function lightboxPlaceholder(status) {
   return el("div", { class: "placeholder img-lightbox-placeholder" }, [el("div", { class: "spinner" })]);
 }
 
-// steps to the adjacent thumbnail in the same order the grid shows them,
-// one card per keypress regardless of its status (see lightboxPlaceholder)
+// steps through the grid the same way its own arrow keys do: Left/Right by
+// one card, Up/Down by a whole row (delta = +/-gridColumnCount()), clamped
+// at the ends like the grid. Visits every card regardless of its status
+// (see lightboxPlaceholder).
 function moveLightbox(delta) {
-  let idx = visibleIds.indexOf(lightboxNodeId);
-  if (idx === -1) return;
-  idx += delta;
-  if (idx < 0 || idx >= visibleIds.length) return;
+  const cur = visibleIds.indexOf(lightboxNodeId);
+  if (cur === -1) return;
+  const idx = Math.max(0, Math.min(visibleIds.length - 1, cur + delta));
+  if (idx === cur) return;
   lightboxNodeId = visibleIds[idx];
   history.replaceState({}, "", `?n=${lightboxNodeId}`);
   const node = nodesById.get(lightboxNodeId);
@@ -512,12 +514,18 @@ document.addEventListener("keydown", (e) => {
   if (lightboxEl) {
     if (e.key === "Escape" || e.key === "Enter") {
       closeLightbox();
-    } else if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+    } else if (e.key === "ArrowRight") {
       e.preventDefault();
       moveLightbox(1);
-    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+    } else if (e.key === "ArrowLeft") {
       e.preventDefault();
       moveLightbox(-1);
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      moveLightbox(gridColumnCount());
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      moveLightbox(-gridColumnCount());
     }
     return;
   }
